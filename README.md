@@ -1,5 +1,7 @@
 # RegionIcons_HandyNotes
 
+**English** · [简体中文](README.zh-CN.md)
+
 A World of Warcraft companion addon that adds HandyNotes and HandyNotes: MapNotes pins from neighboring zones to the world map through Region Icons. It works with OpenMap's stitched world map when Region Icons' OpenMap and addon sources are enabled.
 
 ## Background and credits
