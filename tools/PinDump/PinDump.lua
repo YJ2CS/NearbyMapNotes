@@ -30,7 +30,9 @@ local MAX_PINS = 400
 local MAX_ENTRIES = 40
 local KEY_TEMPLATES = {
     HandyNotesWorldMapPinTemplate = "HandyNotes",
-    RegionIconsHandyNotesPinTemplate = "RegionIcons_HandyNotes",
+    RegionIconsHandyNotesPinTemplate = "RegionIcons_HandyNotes",   -- the addon's name up to 0.2.0
+    NearbyNotesPinTemplate = "NearbyNotes",                        -- 0.3.0 preview builds
+    NearbyMapNotesPinTemplate = "NearbyMapNotes",                  -- 0.3.0 on
 }
 
 local src = setmetatable({}, { __mode = "k" })      -- pin -> { x, y, plugin } right after OnAcquired

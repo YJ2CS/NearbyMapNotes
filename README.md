@@ -1,4 +1,4 @@
-# RegionIcons_HandyNotes
+# NearbyMapNotes
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -6,9 +6,11 @@ A World of Warcraft addon that adds HandyNotes and HandyNotes: MapNotes pins fro
 
 ## Background and credits
 
-I hit the same problem myself: with HandyNotes: MapNotes installed, its icons disappear while panning or zooming OpenMap's stitched map. The same behavior had already been reported upstream by **Axejess** in [issue #578](https://github.com/openmap-world/openmap/issues/578), independently of me — I found it in my own game, and only then saw that report, which matched my repro. Since the fix belongs in a HandyNotes adapter rather than in Region Icons, I built this companion as **YJ2CS**.
+I hit the same problem myself: with HandyNotes: MapNotes installed, its icons disappear while panning or zooming OpenMap's stitched map. The same behavior had already been reported upstream by **Axejess** in [issue #578](https://github.com/openmap-world/openmap/issues/578), independently of me — I found it in my own game, and only then saw that report, which matched my repro. Since the fix belongs in a HandyNotes adapter rather than in Region Icons, I built this addon as **YJ2CS**.
 
-This work builds on **Open Maps: Region Icons** by **mager1794** on CurseForge (credited as **Dinoblankie + Claude** in the addon manifest): the neighbouring-zone rule and the placement are the ones its `Zones.lua` uses, reimplemented here so the addon does not need it installed. When Region Icons is running it runs this addon's provider once per neighbour, as it does for every provider, and the addon leaves both jobs to it. [Original Region Icons project](https://www.curseforge.com/wow/addons/open-maps-region-icons)
+NearbyMapNotes takes its design from **Open Maps: Region Icons**, published on CurseForge by **mager1794** (credited as **Dinoblankie + Claude** in the addon manifest). The rules for finding neighboring zones and projecting their pins onto the current map come from the upstream `Zones.lua` and related code. Parts of the implementation may be copied directly or adapted from Region Icons. [Original Region Icons project](https://www.curseforge.com/wow/addons/open-maps-region-icons)
+
+**Region Icons is optional at runtime.** NearbyMapNotes can find neighboring zones and place their HandyNotes pins on its own. When Region Icons is loaded, NearbyMapNotes lets it handle those passes to avoid drawing the same pins twice.
 
 ## What I added
 
@@ -16,8 +18,8 @@ This work builds on **Open Maps: Region Icons** by **mager1794** on CurseForge (
 - **No Region Icons required.** Installed without it, the addon runs the neighbour pass itself; installed with it, the addon steps back and lets Region Icons run its provider per neighbour, so the two never draw the same icon twice.
 - **Independent pin lifecycles.** A separate pin template and an isolated refresh keep a MapNotes refresh for one zone from clearing the current map's icons or pins already drawn for other neighbors.
 - **HandyNotes appearance and interactions.** Neighboring pins use the HandyNotes profile's size and opacity, cap growth while zooming, and forward hover and click events to the original plugin. Pin creation avoids a protected mouse-passthrough call that could be blocked in combat.
-- **MapNotes waypoint compatibility.** The companion skips Region Icons' neighboring-zone pass on MapNotes' current-map waypoint provider by default. That pass could request the missing `BlizzardWaypointPinTemplate` on Retail 12.1.7. The companion preserves explicit source settings and isolates individual HandyNotes plugin errors during refresh.
-- **Retail support in both manifests.** Upstream's `.toc` declared only `## Interface: 16001` (WoW Forever). I extended it — in Region Icons' manifest and in the companion's — to `16001, 120100, 120105, 120107`, so neither addon is flagged out of date on Retail 12.x. The client I run and develop on is 12.1.7 (Interface `120107`).
+- **MapNotes waypoint compatibility.** The addon skips Region Icons' neighboring-zone pass on MapNotes' current-map waypoint provider by default. That pass could request the missing `BlizzardWaypointPinTemplate` on Retail 12.1.7. It leaves source settings the user has already set alone, and isolates individual HandyNotes plugin errors during a refresh.
+- **Retail support in both manifests.** Upstream's `.toc` declared only `## Interface: 16001` (WoW Forever). I extended it — in Region Icons' manifest and in the addon's — to `16001, 120100, 120105, 120107`, so neither addon is flagged out of date on Retail 12.x. The client I run and develop on is 12.1.7 (Interface `120107`).
 
 ## Region Icons is optional
 
@@ -28,24 +30,26 @@ The addon does not need Region Icons: it draws HandyNotes' and MapNotes' neighbo
 - **the continent mode** — every zone's icons on a continent map (off by default);
 - **its switches** — `/regionicons` and `/regionicons sources`: one switch per surface and per source, with this addon listed among the sources, so any of it can be turned off without disabling the addon.
 
-When Region Icons is running, the addon hands it the neighbour passes (it runs every provider once per touching zone and moves the pins it acquires) and leaves Region Icons' own pass on HandyNotes off, so no icon is ever drawn twice. Without it, the addon applies the same rule and the same placement itself. `/riconshn` says which of the two is drawing.
+When Region Icons is running, the addon hands it the neighbour passes (it runs every provider once per touching zone and moves the pins it acquires) and leaves Region Icons' own pass on HandyNotes off, so no icon is ever drawn twice. Without it, the addon applies the same rule and the same placement itself. `/nearbymapnotes` says which of the two is drawing.
 
 ## Downloads
 
-Two zips per release:
+The addon was renamed to **NearbyMapNotes** for v0.3.0. The v0.2.0 release still uses the former name, `RegionIcons_HandyNotes`. [GitHub Releases](https://github.com/YJ2CS/NearbyMapNotes/releases)
 
-| Zip | Contents | Use when |
+| Package | v0.2.0 download | NearbyMapNotes naming |
 | --- | --- | --- |
-| `OpenMaps_RegionIcons_HandyNotes-X.zip` | `RegionIcons/` **and** `RegionIcons_HandyNotes/` | one unzip into `Interface/AddOns` gives the addon and Region Icons together |
-| `RegionIcons_HandyNotes-X.zip` | `RegionIcons_HandyNotes/` only | Region Icons comes from CurseForge already, or is not wanted |
+| Addon only | `RegionIcons_HandyNotes-0.2.0.zip` | `NearbyMapNotes-<version>.zip` |
+| Bundle with Region Icons | `OpenMaps_RegionIcons_HandyNotes-0.2.0.zip` | `OpenMaps_NearbyMapNotes-<version>.zip` |
 
-`RegionIcons/` is the upstream addon by its own author — see [License](#license).
+Choose the addon-only package for standalone use or to keep your existing Region Icons installation. The bundle also includes the upstream `RegionIcons/` addon. [License](#license)
+
+When upgrading from v0.1.0 or v0.2.0 to NearbyMapNotes, disable or remove the old `RegionIcons_HandyNotes/` addon before enabling `NearbyMapNotes/` to avoid duplicate pins.
 
 ## Installation
 
 1. Install [HandyNotes](https://www.curseforge.com/wow/addons/handynotes), plus [HandyNotes: MapNotes](https://www.curseforge.com/wow/addons/mapnotes) for its map icons. [Open Maps: Region Icons](https://www.curseforge.com/wow/addons/open-maps-region-icons) is optional; install it if you want its other sources (Questie, TomTom, rares, Blizzard's points of interest).
-2. Copy the `RegionIcons_HandyNotes` folder into your client's `Interface/AddOns` directory and enable it. For the stitched map, install [OpenMap](https://github.com/openmap-world/openmap).
-3. Open a zone map. `/riconshn` reports the provider and whether the neighbour passes run here or through Region Icons.
+2. Copy the `NearbyMapNotes` folder into your client's `Interface/AddOns` directory and enable it. For the stitched map, install [OpenMap](https://github.com/openmap-world/openmap).
+3. Open a zone map. `/nearbymapnotes` reports the provider and whether the neighbour passes run here or through Region Icons.
 
 ## License
 

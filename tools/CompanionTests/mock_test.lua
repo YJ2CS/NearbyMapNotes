@@ -1,4 +1,4 @@
--- Mock-host test for RegionIcons_HandyNotes/Core.lua:  luajit tools/CompanionTests/mock_test.lua
+-- Mock-host test for NearbyMapNotes/Core.lua:  luajit tools/CompanionTests/mock_test.lua
 -- Not loaded by the game.
 
 local function fail(msg) error(msg, 2) end
@@ -52,7 +52,7 @@ _G.SlashCmdList = SlashCmdList
 -- the world map: canvas pins by template, the way Blizzard's pools hold them
 local pinned = {}
 local function NewPin(pluginName, x, y, icon, scale, alpha, coord, uiMapID, mapFile)
-    local pin = CreateFromMixins(_G.RegionIconsHandyNotesPinMixin)
+    local pin = CreateFromMixins(_G.NearbyMapNotesPinMixin)
     pin.texture = { SetTexCoord = function() end, SetVertexColor = function() end, SetTexture = function() end }
     if pin.OnLoad then pin:OnLoad() end
     pin:OnAcquired(pluginName, x, y, icon, scale, alpha, coord, uiMapID, mapFile)
@@ -65,11 +65,11 @@ worldMap.mapID = 84
 function worldMap:GetMapID() return self.mapID end
 function worldMap:AddDataProvider(p) self.provider = p end
 function worldMap:AcquirePin(template, ...)
-    if template ~= "RegionIconsHandyNotesPinTemplate" then fail("unexpected template " .. tostring(template)) end
+    if template ~= "NearbyMapNotesPinTemplate" then fail("unexpected template " .. tostring(template)) end
     return NewPin(...)
 end
 function worldMap:RemoveAllPinsByTemplate(template)
-    if template ~= "RegionIconsHandyNotesPinTemplate" then fail("unexpected template " .. tostring(template)) end
+    if template ~= "NearbyMapNotesPinTemplate" then fail("unexpected template " .. tostring(template)) end
     for i = #pinned, 1, -1 do pinned[i] = nil end
 end
 _G.WorldMapFrame = worldMap
@@ -138,7 +138,7 @@ end
 -- ---------------------------------------------------------------------------------------------
 
 local ns = {}
-assert(loadfile("RegionIcons_HandyNotes/Core.lua"))("RegionIcons_HandyNotes", ns)
+assert(loadfile("NearbyMapNotes/Core.lua"))("NearbyMapNotes", ns)
 assert(not ns._RegionIconsActive(), "no Region Icons in the first half")
 assert(ns.Install(), "Install without Region Icons")
 local provider = ns._Provider()
@@ -214,7 +214,7 @@ assert(#pinned == 0, "with Region Icons the shown-map call draws nothing")
 -- Region Icons' stand-in: GetMapID answers the neighbour, AcquirePin lands on the real map
 local standIn = {
     GetMapID = function() return 37 end,
-    AcquirePin = function(_, _, ...) return worldMap:AcquirePin("RegionIconsHandyNotesPinTemplate", ...) end,
+    AcquirePin = function(_, _, ...) return worldMap:AcquirePin("NearbyMapNotesPinTemplate", ...) end,
     RemoveAllPinsByTemplate = function() end,
 }
 provider.map = standIn
@@ -232,7 +232,7 @@ _G.OpenMapAPI = {
     WorldFromMap = function(_, x, y) return x, y end,
     MapFromWorld = function(_, u, v) return u * 4, v * 4 end,   -- 4x: what 0-1 is on the stitched canvas
 }
-assert(loadfile("RegionIcons_HandyNotes/Core.lua"))("RegionIcons_HandyNotes", ns2)
+assert(loadfile("NearbyMapNotes/Core.lua"))("NearbyMapNotes", ns2)
 assert(ns2._RegionIconsActive(), "Region Icons present in this client too")
 _G.RegionIconsDB = nil
 loadedAddons.RegionIcons = nil

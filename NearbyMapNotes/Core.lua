@@ -1,7 +1,8 @@
 local addonName, ns = ...
 
--- RegionIcons_HandyNotes: HandyNotes' icons (every plugin: MapNotes, the expansion notes, travel
--- guides ...) of the zones touching the one you look at, on the surfaces Region Icons covers.
+-- NearbyMapNotes: HandyNotes' icons (every plugin: MapNotes, the expansion notes, travel guides ...)
+-- of the zones touching the one you look at. It needs nothing but HandyNotes: the neighbour rule and
+-- the placement are its own (below). Region Icons, when installed, can run it instead.
 --
 -- Region Icons (RegionIcons) draws every world map provider's icons for the neighbouring zones: it
 -- runs the provider's RefreshAllData once per touching zone on a stand-in map whose GetMapID()
@@ -20,8 +21,8 @@ local addonName, ns = ...
 -- line, see TakeOver): the two would both draw the neighbours, and that pass is the one that takes
 -- the shown map's pins away. Turn it back on with /regionicons source HandyNotes if this addon
 -- goes. Every other Region Icons switch still applies: "other addons' world map icons" turns this
--- addon on and off, /regionicons sources lists it, /regionicons source RegionIcons_HandyNotes leaves
--- it out. /riconshn is the status line.
+-- addon on and off, /regionicons sources lists it, /regionicons source NearbyMapNotes leaves
+-- it out. /nearbymapnotes (or /nmn) is the status line.
 --
 -- Region Icons is optional. With it running, it runs this provider once per neighbouring zone (the
 -- way it runs every provider) and moves the pins acquired; without it, the addon does both itself:
@@ -29,8 +30,8 @@ local addonName, ns = ...
 -- rectangle touches the shown zone's) and the same placement (through the client's rectangles, or
 -- OpenMap's view on the stitched map). Nothing else here needs Region Icons.
 
-local TEMPLATE = "RegionIconsHandyNotesPinTemplate"
-local PREFIX = "|cff55d6beRegion Icons: HandyNotes|r"
+local TEMPLATE = "NearbyMapNotesPinTemplate"
+local PREFIX = "|cff55d6beNearbyMapNotes|r"
 
 local drawn = 0             -- icons the last refresh acquired
 local provider, added, takenOver
@@ -214,7 +215,7 @@ end
 -- its mapFile or uiMapID and its coord the node's.
 -- ---------------------------------------------------------------------------------------------
 
-RegionIconsHandyNotesPinMixin = CreateFromMixins(MapCanvasPinMixin)
+NearbyMapNotesPinMixin = CreateFromMixins(MapCanvasPinMixin)
 
 local function PluginOf(pin)
     local hn = HandyNotesAddon()
@@ -227,14 +228,14 @@ local function Tell(pin, name, ...)
     if type(f) == "function" then pcall(f, pin, ...) end
 end
 
-function RegionIconsHandyNotesPinMixin:OnLoad()
+function NearbyMapNotesPinMixin:OnLoad()
     if self.UseFrameLevelType then self:UseFrameLevelType("PIN_FRAME_LEVEL_AREA_POI") end
     if self.SetMovable then self:SetMovable(true) end
     -- Without this a pin grows and shrinks with the map's zoom (HandyNotes' own pins are capped too)
     if self.SetScalingLimits then self:SetScalingLimits(1, 1.0, 1.2) end
 end
 
-function RegionIconsHandyNotesPinMixin:OnAcquired(pluginName, x, y, iconpath, scale, alpha, coord, uiMapID, mapFile)
+function NearbyMapNotesPinMixin:OnAcquired(pluginName, x, y, iconpath, scale, alpha, coord, uiMapID, mapFile)
     drawn = drawn + 1
     self.pluginName = pluginName
     self.coord = coord
@@ -274,21 +275,21 @@ end
 -- SetPassThroughButtons is a protected call: doing it in combat is reported as a blocked action
 -- (HandyNotes neuters it the same way since 10.1.5). Blizzard's CheckMouseButtonPassthrough runs
 -- right after OnAcquired and does the real work anyway.
-function RegionIconsHandyNotesPinMixin:SetPassThroughButtons() end
+function NearbyMapNotesPinMixin:SetPassThroughButtons() end
 
-function RegionIconsHandyNotesPinMixin:OnMouseEnter()
+function NearbyMapNotesPinMixin:OnMouseEnter()
     Tell(self, "OnEnter", self.mapFile or self.uiMapID, self.coord)
 end
 
-function RegionIconsHandyNotesPinMixin:OnMouseLeave()
+function NearbyMapNotesPinMixin:OnMouseLeave()
     Tell(self, "OnLeave", self.mapFile or self.uiMapID, self.coord)
 end
 
-function RegionIconsHandyNotesPinMixin:OnMouseDown(button)
+function NearbyMapNotesPinMixin:OnMouseDown(button)
     Tell(self, "OnClick", button, true, self.mapFile or self.uiMapID, self.coord)
 end
 
-function RegionIconsHandyNotesPinMixin:OnMouseUp(button)
+function NearbyMapNotesPinMixin:OnMouseUp(button)
     Tell(self, "OnClick", button, false, self.mapFile or self.uiMapID, self.coord)
 end
 
@@ -472,8 +473,9 @@ f:SetScript("OnEvent", function()
     C_Timer.After(0, function() Retry(20) end)
 end)
 
-SLASH_REGIONICONSHANDYNOTES1 = "/riconshn"
-SlashCmdList["REGIONICONSHANDYNOTES"] = function()
+SLASH_NEARBYMAPNOTES1 = "/nearbymapnotes"
+SLASH_NEARBYMAPNOTES2 = "/nmn"
+SlashCmdList["NEARBYMAPNOTES"] = function()
     local hn = HandyNotesAddon()
     local plugins = 0
     for _ in pairs((hn and hn.plugins) or {}) do plugins = plugins + 1 end

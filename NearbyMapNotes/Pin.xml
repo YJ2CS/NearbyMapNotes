@@ -3,7 +3,7 @@
 	<!-- HandyNotes' pins of the nearby zones (HandyNotes' own template would have them cleared with the
 	     shown map's, so they get one of their own). No Scripts: MapCanvas asserts that OnEnter/OnLeave
 	     are unset and wires OnMouseEnter/OnMouseLeave, OnMouseDown/OnMouseUp and OnLoad itself. -->
-	<Frame name="RegionIconsHandyNotesPinTemplate" hidden="true" enableMouse="true" mixin="RegionIconsHandyNotesPinMixin" virtual="true">
+	<Frame name="NearbyMapNotesPinTemplate" hidden="true" enableMouse="true" mixin="NearbyMapNotesPinMixin" virtual="true">
 		<Size x="30" y="30"/>
 		<Layers>
 			<Layer level="OVERLAY">
