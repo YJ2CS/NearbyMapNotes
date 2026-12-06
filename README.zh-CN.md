@@ -34,6 +34,8 @@ NearbyMapNotes 的设计思路来自 **mager1794** 在 CurseForge 发布的 **Op
 
 ## 下载
 
+CurseForge 项目页：<https://www.curseforge.com/wow/addons/openmap-nearbymapnotes-extension-for-handynotes>（项目 ID 1855151）。
+
 插件从 v0.3.0 起改名为 **NearbyMapNotes**。已发布的 v0.2.0 仍使用旧名 `RegionIcons_HandyNotes`。[GitHub 下载页](https://github.com/YJ2CS/NearbyMapNotes/releases)
 
 | 包类型 | v0.2.0 文件名 | 改名后的命名格式 |

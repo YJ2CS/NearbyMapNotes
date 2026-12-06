@@ -34,6 +34,8 @@ When Region Icons is running, the addon hands it the neighbour passes (it runs e
 
 ## Downloads
 
+CurseForge: <https://www.curseforge.com/wow/addons/openmap-nearbymapnotes-extension-for-handynotes> (project 1855151).
+
 The addon was renamed to **NearbyMapNotes** for v0.3.0. The v0.2.0 release still uses the former name, `RegionIcons_HandyNotes`. [GitHub Releases](https://github.com/YJ2CS/NearbyMapNotes/releases)
 
 | Package | v0.2.0 download | NearbyMapNotes naming |
