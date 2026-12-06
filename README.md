@@ -22,3 +22,7 @@ This work builds on **Open Maps: Region Icons** by **mager1794** on CurseForge (
 1. Install [Open Maps: Region Icons](https://www.curseforge.com/wow/addons/open-maps-region-icons) and [HandyNotes](https://www.curseforge.com/wow/addons/handynotes) for your client. Install [HandyNotes: MapNotes](https://www.curseforge.com/wow/addons/mapnotes) for its map icons.
 2. Copy the `RegionIcons_HandyNotes` folder into your client's `Interface/AddOns` directory and enable it. To use the stitched map, install [OpenMap](https://github.com/openmap-world/openmap) and enable the OpenMap and addon sources in Region Icons.
 3. Open a zone map. Run `/riconshn` for the companion provider status and the last neighboring-zone pin count. Run `/regionicons sources` to inspect Region Icons' source settings.
+
+## License
+
+All rights reserved — see [LICENSE](LICENSE). The addon may be installed and used in game; copying, modifying or redistributing it needs the copyright holder's written permission. Open Maps: Region Icons is not included here and remains under its own license.

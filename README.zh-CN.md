@@ -22,3 +22,7 @@
 1. 为你的客户端安装 [Open Maps: Region Icons](https://www.curseforge.com/wow/addons/open-maps-region-icons) 与 [HandyNotes](https://www.curseforge.com/wow/addons/handynotes)；如需 MapNotes 的地图图标，再安装 [HandyNotes: MapNotes](https://www.curseforge.com/wow/addons/mapnotes)。
 2. 把 `RegionIcons_HandyNotes` 文件夹放进客户端的 `Interface/AddOns` 目录并启用。如果使用拼接地图，请安装 [OpenMap](https://github.com/openmap-world/openmap)，并在 Region Icons 中启用 OpenMap 与插件图标源。
 3. 打开任意区域地图，执行 `/riconshn` 查看本插件 provider 的状态与上一次相邻区域绘制的图标数；执行 `/regionicons sources` 查看 Region Icons 的图标源开关。
+
+## 许可
+
+保留所有权利 —— 见 [LICENSE](LICENSE)。本插件可以安装并在游戏内使用；复制、修改或再分发需要版权所有者的书面许可。Open Maps: Region Icons 不在本仓库内，仍按其自身许可发布。
