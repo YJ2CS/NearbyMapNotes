@@ -1,0 +1,11 @@
+# Our own files: one line ending (LF) on every machine, so a commit made elsewhere
+# doesn't reintroduce CRLF and a diff between this tree and the published copy stays honest.
+RegionIcons_HandyNotes/** text eol=lf
+README.md text eol=lf
+README.zh-CN.md text eol=lf
+LICENSE text eol=lf
+docs/** text eol=lf
+tools/** text eol=lf
+
+# RegionIcons/** is the upstream reference copy: not listed on purpose, so its bytes
+# are never rewritten by a checkout here.
