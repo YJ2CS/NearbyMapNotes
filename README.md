@@ -6,7 +6,7 @@ A World of Warcraft companion addon that adds HandyNotes and HandyNotes: MapNote
 
 ## Background and credits
 
-I first noticed that HandyNotes: MapNotes icons could disappear while panning or zooming in OpenMap. I reported the behavior on the OpenMap tracker as **Axejess**, then built this companion as **YJ2CS**. [Original compatibility report (#578)](https://github.com/openmap-world/openmap/issues/578)
+I hit the same problem myself: with HandyNotes: MapNotes installed, its icons disappear while panning or zooming OpenMap's stitched map. The same behavior had already been reported upstream by **Axejess** in [issue #578](https://github.com/openmap-world/openmap/issues/578), independently of me — I found it in my own game, and only then saw that report, which matched my repro. Since the fix belongs in a HandyNotes adapter rather than in Region Icons, I built this companion as **YJ2CS**.
 
 This work builds on **Open Maps: Region Icons** by **mager1794** on CurseForge (credited as **Dinoblankie + Claude** in the addon manifest). Region Icons provides the neighboring-zone discovery and pin placement. This companion supplies the HandyNotes and MapNotes adapter and uses Region Icons as a separately installed dependency. [Original Region Icons project](https://www.curseforge.com/wow/addons/open-maps-region-icons)
 

@@ -6,7 +6,7 @@
 
 ## 背景与署名
 
-我最初发现 HandyNotes: MapNotes 的图标在 OpenMap 中平移或缩放时会消失，于是以 **Axejess** 的名义在 OpenMap 仓库提交了报告，随后以 **YJ2CS** 的身份编写了这个伴生插件。[原始兼容性报告（#578）](https://github.com/openmap-world/openmap/issues/578)
+我在自己使用中遇到了同一个问题：装了 HandyNotes: MapNotes 之后，在 OpenMap 的拼接地图上平移或缩放时它的图标会消失。这个问题此前已由 **Axejess** 单独提交过上游报告 [issue #578](https://github.com/openmap-world/openmap/issues/578)，我是在独立发现之后才看到它的，复现结果一致。由于修复应当落在 HandyNotes 适配层而不是 Region Icons 本身，我以 **YJ2CS** 的身份编写了这个伴生插件。
 
 本项目基于 **mager1794** 在 CurseForge 发布的 **Open Maps: Region Icons**（插件清单中署名为 **Dinoblankie + Claude**）。相邻区域的识别与图标定位由 Region Icons 提供，本插件只补上 HandyNotes 与 MapNotes 的适配层，并把 Region Icons 作为独立安装的依赖。[Region Icons 上游项目](https://www.curseforge.com/wow/addons/open-maps-region-icons)
 
