@@ -16,6 +16,11 @@ This work builds on **Open Maps: Region Icons** by **mager1794** on CurseForge (
 - **Independent pin lifecycles.** A separate pin template and an isolated refresh keep a MapNotes refresh for one zone from clearing the current map's icons or pins already drawn for other neighbors.
 - **HandyNotes appearance and interactions.** Neighboring pins use the HandyNotes profile's size and opacity, cap growth while zooming, and forward hover and click events to the original plugin. Pin creation avoids a protected mouse-passthrough call that could be blocked in combat.
 - **MapNotes waypoint compatibility.** The companion skips Region Icons' neighboring-zone pass on MapNotes' current-map waypoint provider by default. That pass could request the missing `BlizzardWaypointPinTemplate` on Retail 12.1.7. The companion preserves explicit source settings and isolates individual HandyNotes plugin errors during refresh.
+- **Retail support in both manifests.** Upstream's `.toc` declared only `## Interface: 16001` (WoW Forever). I extended it — in Region Icons' manifest and in the companion's — to `16001, 120100, 120105, 120107`, so neither addon is flagged out of date on Retail 12.x. The client I run and develop on is 12.1.7 (Interface `120107`).
+
+## Downloads
+
+Release zips contain both folders, `RegionIcons/` and `RegionIcons_HandyNotes/`: unzip them into `Interface/AddOns` and the two are ready. `RegionIcons/` is the upstream addon by its own author — see [License](#license). If you keep it installed from CurseForge instead, take `RegionIcons_HandyNotes/` alone; it needs nothing else.
 
 ## Installation
 

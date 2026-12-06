@@ -16,6 +16,11 @@
 - **互不干扰的 pin 生命周期。** 独立的 pin 模板与隔离的刷新流程，使某个区域的 MapNotes 刷新不会清空当前地图的图标，也不会清掉已经画好的其他相邻区域 pin。
 - **沿用 HandyNotes 的外观与交互。** 相邻区域的 pin 使用 HandyNotes 配置中的尺寸与透明度，限制缩放时的放大倍数，并把悬停与点击事件转交给原插件；创建 pin 时规避了一次受保护的鼠标穿透调用，避免战斗中报错。
 - **兼容 MapNotes 的路径点。** 默认跳过 Region Icons 对 MapNotes 当前地图路径点 provider 的相邻区扫描——那一次扫描在正式服 12.1.7 上会请求已不存在的 `BlizzardWaypointPinTemplate`。伴生插件不会覆盖用户已显式设置过的图标源开关，并在刷新时隔离单个 HandyNotes 插件的报错。
+- **两个清单都补上了正式服支持。** 上游的 `.toc` 只声明了 `## Interface: 16001`（魔兽世界：永存）。我把 Region Icons 与伴生插件的清单一并改成 `16001, 120100, 120105, 120107`，这样在正式服 12.x 上两者都不会被当成过期插件。我实际运行与开发用的客户端是 12.1.7（Interface `120107`）。
+
+## 下载
+
+发布的压缩包同时包含 `RegionIcons/` 与 `RegionIcons_HandyNotes/` 两个文件夹：解压到 `Interface/AddOns` 即可使用。`RegionIcons/` 是原作者的作品，许可说明见[下文](#许可)。如果你更愿意从 CurseForge 安装 Region Icons，只取 `RegionIcons_HandyNotes/` 也可以，它不需要其它改动。
 
 ## 安装
 

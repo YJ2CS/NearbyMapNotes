@@ -7,9 +7,17 @@ distribute, sublicense or sell any part of it, in source or binary form,
 without the prior written permission of the copyright holder.
 
 "Open Maps: Region Icons" (CurseForge project 1759351) is a separate addon by
-its own author. It is not included here, it is not covered by this notice, and
-it remains under its own license (All Rights Reserved at the time of writing).
-RegionIcons_HandyNotes depends on it at runtime; it does not redistribute it.
+its own author. The public GitHub repository does not contain it, and it is not
+covered by the copyright notice above; it remains under its own license (All
+Rights Reserved at the time of writing). RegionIcons_HandyNotes depends on it at
+runtime.
+
+Release downloads do bundle a copy of it — the zip holds `RegionIcons/` beside
+`RegionIcons_HandyNotes/` so both can be installed in one step. That bundled
+copy is the author's work, unmodified except for its `## Interface` line, which
+was extended to the Retail 12.x clients; it stays All Rights Reserved by its
+author and is not covered by the notice above. If the author asks for it to be
+removed, later downloads will ship RegionIcons_HandyNotes alone.
 
 HandyNotes and HandyNotes: MapNotes are separate addons by their own authors
 and are likewise not included here.
