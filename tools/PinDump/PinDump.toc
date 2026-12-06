@@ -1,0 +1,7 @@
+## Interface: 120107, 16001
+## Title: PinDump
+## Notes: 只读诊断：把世界地图上 HandyNotes / RegionIcons_HandyNotes 的 pin 位置、节点坐标、客户端换算结果导出到 SavedVariables
+## Author: OpenMapRegionIcons
+## SavedVariables: PinDumpDB
+
+PinDump.lua

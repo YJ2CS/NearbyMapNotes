@@ -1,0 +1,253 @@
+-- Mock-host test for RegionIcons_HandyNotes/Core.lua:  luajit tools/CompanionTests/mock_test.lua
+-- Not loaded by the game.
+
+local function fail(msg) error(msg, 2) end
+local function near(a, b, eps) return type(a) == "number" and math.abs(a - b) <= (eps or 1e-6) end
+
+-- ---------------------------------------------------------------------------------------------
+-- Client stubs (only what Core.lua touches)
+-- ---------------------------------------------------------------------------------------------
+
+local function Vector(x, y) return { x = x, y = y, GetXY = function(self) return self.x, self.y end } end
+_G.CreateVector2D = Vector
+_G.Enum = { UIMapType = { Continent = 2, Zone = 3 } }
+
+_G.MapCanvasPinMixin = {}
+function MapCanvasPinMixin:SetPosition(x, y) self.x, self.y = x, y end
+function MapCanvasPinMixin:SetSize(w, h) self.w, self.h = w, h end
+function MapCanvasPinMixin:SetAlpha(a) self.alpha = a end
+function MapCanvasPinMixin:Hide() self.shown = false end
+function MapCanvasPinMixin:Show() self.shown = true end
+function MapCanvasPinMixin:IsShown() return self.shown ~= false end
+function MapCanvasPinMixin:SetScalingLimits(...) self.scalingLimits = { ... } end
+function MapCanvasPinMixin:UseFrameLevelType(kind) self.frameLevelType = kind end
+function MapCanvasPinMixin:SetMovable(v) self.movable = v end
+_G.MapCanvasDataProviderMixin = {}
+function MapCanvasDataProviderMixin:GetMap() return self.map end
+
+_G.CreateFromMixins = function(mixin)
+    local o = {}
+    for k, v in pairs(mixin or {}) do o[k] = v end
+    return o
+end
+
+local function Frame(name)
+    local f = { name = name, scripts = {}, shown = true }
+    function f:RegisterEvent() end
+    function f:SetScript(k, fn) self.scripts[k] = fn end
+    function f:GetScript(k) return self.scripts[k] end
+    function f:GetName() return self.name end
+    return f
+end
+
+_G.C_Timer = { After = function() end }
+_G.CreateFrame = function(kind, name)
+    local f = Frame(name)
+    _G.__lastFrame = f
+    return f
+end
+SlashCmdList = {}
+_G.SlashCmdList = SlashCmdList
+
+-- the world map: canvas pins by template, the way Blizzard's pools hold them
+local pinned = {}
+local function NewPin(pluginName, x, y, icon, scale, alpha, coord, uiMapID, mapFile)
+    local pin = CreateFromMixins(_G.RegionIconsHandyNotesPinMixin)
+    pin.texture = { SetTexCoord = function() end, SetVertexColor = function() end, SetTexture = function() end }
+    if pin.OnLoad then pin:OnLoad() end
+    pin:OnAcquired(pluginName, x, y, icon, scale, alpha, coord, uiMapID, mapFile)
+    pinned[#pinned + 1] = pin
+    return pin
+end
+
+local worldMap = Frame("WorldMapFrame")
+worldMap.mapID = 84
+function worldMap:GetMapID() return self.mapID end
+function worldMap:AddDataProvider(p) self.provider = p end
+function worldMap:AcquirePin(template, ...)
+    if template ~= "RegionIconsHandyNotesPinTemplate" then fail("unexpected template " .. tostring(template)) end
+    return NewPin(...)
+end
+function worldMap:RemoveAllPinsByTemplate(template)
+    if template ~= "RegionIconsHandyNotesPinTemplate" then fail("unexpected template " .. tostring(template)) end
+    for i = #pinned, 1, -1 do pinned[i] = nil end
+end
+_G.WorldMapFrame = worldMap
+
+-- 84 Stormwind (city, on 13), 37 Elwynn, 36 Westfall touch it; 85 Redridge does not
+local maps = {
+    [84] = { name = "Stormwind", mapType = 3, parentMapID = 13 },
+    [37] = { name = "Elwynn Forest", mapType = 3, parentMapID = 13 },
+    [36] = { name = "Westfall", mapType = 3, parentMapID = 13 },
+    [85] = { name = "Redridge", mapType = 3, parentMapID = 13 },
+    [13] = { name = "Eastern Kingdoms", mapType = 2, parentMapID = 0 },
+    [999] = { name = "Dungeon", mapType = 4, parentMapID = 0 },
+}
+local rects = {
+    [84] = { 0.40, 0.46, 0.40, 0.46 },
+    [37] = { 0.30, 0.60, 0.30, 0.60 },     -- overlaps 84
+    [36] = { 0.46, 0.60, 0.40, 0.46 },     -- touches 84 along its right edge
+    [85] = { 0.80, 0.90, 0.80, 0.90 },     -- nowhere near it
+}
+local zoneList = { { mapID = 84, mapType = 3 }, { mapID = 37, mapType = 3 },
+                   { mapID = 36, mapType = 3 }, { mapID = 85, mapType = 3 } }
+
+C_Map = {
+    GetMapInfo = function(id) return maps[id] end,
+    GetMapChildrenInfo = function(continent, kind)
+        if continent ~= 13 or kind ~= 3 then return {} end
+        return zoneList
+    end,
+    GetMapRectOnMap = function(id, onMap)
+        if onMap ~= 13 then return nil end
+        local r = rects[id]
+        if not r then return nil end
+        return r[1], r[2], r[3], r[4]
+    end,
+    GetWorldPosFromMapPos = function() return nil end,      -- not needed: the rect path answers
+    GetMapPosFromWorldPos = function() return nil end,
+}
+
+-- addon presence: Region Icons off for the first half, on for the second
+_G.RegionIconsDB = nil
+local loadedAddons = { HandyNotes = true, HandyNotes_MapNotes = true }
+_G.C_AddOns = { IsAddOnLoaded = function(_, name) return loadedAddons[name] == true end }
+
+local function HandyNotes()
+    return {
+        db = { profile = { icon_scale = 1, icon_alpha = 1 } },
+        plugins = { MapNotes = true },
+        WorldMapDataProvider = {
+            -- draws three nodes of the map it is asked for: an inside one, a corner, one far off
+            RefreshPlugin = function(_, name)
+                local map = _.GetMap()
+                local id = map:GetMapID()
+                map:AcquirePin("HandyNotesWorldMapPinTemplate", name, 0.5, 0.5, "icon", 1, 1, 50000500, id, nil)
+                map:AcquirePin("HandyNotesWorldMapPinTemplate", name, 0.0, 0.0, "icon", 1, 1, 0, id, nil)
+                map:AcquirePin("HandyNotesWorldMapPinTemplate", name, 0.9, 0.9, "icon", 1, 1, 90009000, id, nil)
+            end,
+        },
+    }
+end
+_G.LibStub = function()
+    return { GetAddon = function() return HandyNotes() end }
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Load the addon
+-- ---------------------------------------------------------------------------------------------
+
+local ns = {}
+assert(loadfile("RegionIcons_HandyNotes/Core.lua"))("RegionIcons_HandyNotes", ns)
+assert(not ns._RegionIconsActive(), "no Region Icons in the first half")
+assert(ns.Install(), "Install without Region Icons")
+local provider = ns._Provider()
+assert(provider, "provider registered")
+assert(worldMap.provider == provider, "provider handed to the world map")
+assert(_G.RegionIconsDB == nil, "nothing written into Region Icons' saved variables")
+
+-- ---------------------------------------------------------------------------------------------
+-- 1. no Region Icons: the shown map call draws the neighbours itself
+-- ---------------------------------------------------------------------------------------------
+
+provider.map = worldMap
+provider:RefreshAllData()
+assert(#pinned == 6, "two neighbours, three nodes each: got " .. #pinned)
+local fromZone = {}
+for _, pin in ipairs(pinned) do fromZone[pin.uiMapID] = (fromZone[pin.uiMapID] or 0) + 1 end
+assert(fromZone[37] == 3 and fromZone[36] == 3, "pins from both neighbours")
+
+-- 37 overlaps 84 (0.30..0.60 against 0.40..0.46): (0.5,0.5) -> ((0.45-0.40)/0.06) = 0.8333
+-- (0,0) -> edge of 37, (0.30-0.40)/0.06 = -1.667: off the shown map, hidden
+-- (0.9,0.9) -> 0.54 -> (0.54-0.40)/0.06 = 2.33: past 0-1, hidden without the stitched map
+local byKey = {}
+for _, pin in ipairs(pinned) do byKey[pin.uiMapID .. ":" .. tostring(pin.coord)] = pin end
+
+-- 37 overlaps 84 (0.30..0.60 against 0.40..0.46): (0.5,0.5) -> ((0.45-0.40)/0.06) = 0.8333
+local inside = byKey["37:50000500"]
+assert(inside and near(inside.x, 0.8333, 1e-3) and near(inside.y, 0.8333, 1e-3) and inside:IsShown(),
+    ("37's middle placed at %s/%s shown=%s"):format(tostring(inside and inside.x),
+        tostring(inside and inside.y), tostring(inside and inside:IsShown())))
+-- 36 touches 84 along its right edge: its (0,0) corner is exactly 84's (1,0)
+local corner = byKey["36:0"]
+assert(corner and near(corner.x, 1) and near(corner.y, 0) and corner:IsShown(),
+    ("36's corner placed at %s/%s"):format(tostring(corner and corner.x), tostring(corner and corner.y)))
+-- off the shown map: acquired hidden, so HandyNotes' own calls into them still work
+assert(byKey["37:0"] and not byKey["37:0"]:IsShown(), "a node off the shown map is acquired hidden")
+assert(byKey["37:90009000"] and not byKey["37:90009000"]:IsShown(), "past 0-1 without the stitched map: hidden")
+assert(byKey["36:50000500"] and not byKey["36:50000500"]:IsShown(), "a far corner of the touching zone: hidden")
+assert(#pinned == 6, "the corner nodes still got pins (HandyNotes keeps calling into them)")
+
+-- the shown map itself is never drawn: HandyNotes does that
+pinned = {}
+provider:RefreshAllData()
+local drewSelf = false
+for _, pin in ipairs(pinned) do if pin.uiMapID == 84 then drewSelf = true end end
+assert(not drewSelf, "the shown map's own icons stay HandyNotes'")
+
+-- a dungeon (no continent): nothing, and no error
+worldMap.mapID = 999
+pinned = {}
+provider:RefreshAllData()
+assert(#pinned == 0, "a dungeon has no neighbours")
+
+-- a continent: nothing (its zone icons stay HandyNotes')
+worldMap.mapID = 13
+provider:RefreshAllData()
+assert(#pinned == 0, "a continent draws no neighbour pins")
+
+-- ---------------------------------------------------------------------------------------------
+-- 2. Region Icons running: it runs the provider per neighbour, and moves the pins itself
+-- ---------------------------------------------------------------------------------------------
+
+worldMap.mapID = 84
+pinned = {}
+loadedAddons.RegionIcons = true
+_G.RegionIconsDB = { enabled = true, off = { HomeBound = true } }
+assert(ns._RegionIconsActive(), "Region Icons detected")
+ns.Install()                                   -- re-runs TakeOver with Region Icons present
+assert(_G.RegionIconsDB.off.HandyNotes == true, "HandyNotes' own pass turned off for Region Icons")
+
+provider:RefreshAllData()
+assert(#pinned == 0, "with Region Icons the shown-map call draws nothing")
+
+-- Region Icons' stand-in: GetMapID answers the neighbour, AcquirePin lands on the real map
+local standIn = {
+    GetMapID = function() return 37 end,
+    AcquirePin = function(_, _, ...) return worldMap:AcquirePin("RegionIconsHandyNotesPinTemplate", ...) end,
+    RemoveAllPinsByTemplate = function() end,
+}
+provider.map = standIn
+provider:RefreshAllData()
+assert(#pinned == 3, "one neighbour pass, three pins: got " .. #pinned)
+assert(near(pinned[1].x, 0.5) and near(pinned[1].y, 0.5), "Region Icons moves them: raw zone coordinates passed on")
+
+-- ---------------------------------------------------------------------------------------------
+-- 3. placement on OpenMap's stitched map: past the shown map's 0-1 is kept
+-- ---------------------------------------------------------------------------------------------
+
+local ns2 = {}
+_G.OpenMapAPI = {
+    IsStitched = function() return true end,
+    WorldFromMap = function(_, x, y) return x, y end,
+    MapFromWorld = function(_, u, v) return u * 4, v * 4 end,   -- 4x: what 0-1 is on the stitched canvas
+}
+assert(loadfile("RegionIcons_HandyNotes/Core.lua"))("RegionIcons_HandyNotes", ns2)
+assert(ns2._RegionIconsActive(), "Region Icons present in this client too")
+_G.RegionIconsDB = nil
+loadedAddons.RegionIcons = nil
+assert(not ns2._RegionIconsActive(), "Region Icons gone: own passes")
+local px, py = ns2._Place(37, 0.5, 0.5, 84)
+assert(near(px, 2.0) and near(py, 2.0), ("stitched placement got %s/%s"):format(tostring(px), tostring(py)))
+assert(ns2._Place(37, 0.9, 0.9, 84) == nil, "past the reach is dropped")
+local ex, ey = ns2._Place(37, 0.0, 0.0, 84)
+assert(near(ex, 0) and near(ey, 0), "the far edge of the canvas is kept")
+assert(ns2._Place(37, 0.5, 0.5, 37) == 0.5, "a point of the shown map itself stays put")
+
+-- neighbourhood rule
+local n = ns2._Neighbours(84)
+table.sort(n)
+assert(#n == 2 and n[1] == 36 and n[2] == 37, "neighbours of 84: 36 and 37, got " .. #n)
+assert(#ns2._Neighbours(999) == 0, "a dungeon has no neighbours")
+
+print("Companion mock test OK: own passes, Region Icons passes, stitched placement, neighbourhood")

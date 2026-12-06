@@ -1,10 +1,10 @@
 ## Interface: 16001, 120100, 120105, 120107
 ## Title: OpenMaps: Region Icons - HandyNotes
-## Notes: HandyNotes' icons (MapNotes and every other plugin) in the zones touching the one you look at, on Region Icons' surfaces. No settings of its own. /riconshn
+## Notes: HandyNotes' icons (MapNotes and every other plugin) in the zones touching the one you look at. Works with or without Region Icons: it draws the neighbouring zones itself when Region Icons is not installed. /riconshn
 ## Author: Dinoblankie + Claude
-## Version: 0.1.0
-## Dependencies: HandyNotes, RegionIcons
-## OptionalDeps: HandyNotes_MapNotes
+## Version: 0.2.0
+## Dependencies: HandyNotes
+## OptionalDeps: HandyNotes_MapNotes, RegionIcons
 ## Category: Map & Minimap
 
 Core.lua

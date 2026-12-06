@@ -12,8 +12,9 @@ covered by the copyright notice above; it remains under its own license (All
 Rights Reserved at the time of writing). RegionIcons_HandyNotes depends on it at
 runtime.
 
-Release downloads do bundle a copy of it — the zip holds `RegionIcons/` beside
-`RegionIcons_HandyNotes/` so both can be installed in one step. That bundled
+One of the two release zips bundles a copy of it — that one holds `RegionIcons/`
+beside `RegionIcons_HandyNotes/`, so both can be installed in one step; the other
+zip contains the companion only. That bundled
 copy is the author's work, unmodified except for its `## Interface` line, which
 was extended to the Retail 12.x clients; it stays All Rights Reserved by its
 author and is not covered by the notice above. If the author asks for it to be

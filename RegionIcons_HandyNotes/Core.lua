@@ -22,6 +22,12 @@ local addonName, ns = ...
 -- goes. Every other Region Icons switch still applies: "other addons' world map icons" turns this
 -- addon on and off, /regionicons sources lists it, /regionicons source RegionIcons_HandyNotes leaves
 -- it out. /riconshn is the status line.
+--
+-- Region Icons is optional. With it running, it runs this provider once per neighbouring zone (the
+-- way it runs every provider) and moves the pins acquired; without it, the addon does both itself:
+-- the same "which zones touch the shown one" rule (its Zones.lua: the continent's zones whose
+-- rectangle touches the shown zone's) and the same placement (through the client's rectangles, or
+-- OpenMap's view on the stitched map). Nothing else here needs Region Icons.
 
 local TEMPLATE = "RegionIconsHandyNotesPinTemplate"
 local PREFIX = "|cff55d6beRegion Icons: HandyNotes|r"
@@ -54,6 +60,151 @@ local function MapInfo(mapID)
     if not (mapID and C_Map and C_Map.GetMapInfo) then return nil end
     local ok, info = pcall(C_Map.GetMapInfo, mapID)
     return ok and info or nil
+end
+
+local function AddonLoaded(name)
+    local api = C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns
+    if not api and type(IsAddOnLoaded) == "function" then api = { IsAddOnLoaded = IsAddOnLoaded } end
+    if not api then return false end
+    local ok, loaded = pcall(api.IsAddOnLoaded, name)
+    return ok and loaded or false
+end
+
+-- Region Icons, when it is running: it then runs this provider once per neighbouring zone and moves
+-- the pins acquired, so the addon leaves both to it. Without it, both are done here (below).
+local function RegionIconsActive()
+    if _G.RegionIconsDB ~= nil then return true end
+    return AddonLoaded("RegionIcons")
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- The neighbourhood: which zones touch the shown one, and where their points land on it
+--
+-- The same rule Region Icons uses for its own passes (Zones.lua): the zones of the shown zone's
+-- continent whose rectangle touches or overlaps the shown zone's. A point is moved through the same
+-- rectangles Blizzard lays zone maps out with; on OpenMap's stitched map through its view, past the
+-- shown map's own 0-1 too (the stitched view shows the zones round it).
+-- ---------------------------------------------------------------------------------------------
+
+local ZONE, CONTINENT = 3, 2        -- Enum.UIMapType
+local TOUCH = 0.01                  -- rectangles this close (in the shown zone's widths) touch
+local REACH = 2                     -- stitched map: how far past the shown map's 0-1 a point still shows
+
+local function Call(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    local ok, a, b, c, d = pcall(fn, ...)
+    if ok then return a, b, c, d end
+end
+
+local rects, continents, zonesOn = {}, {}, {}
+
+-- A map's rectangle on another: left, right, top, bottom, or nil (cached).
+local function Rect(mapID, onMap)
+    local key = tostring(mapID) .. ">" .. tostring(onMap)
+    local r = rects[key]
+    if r == nil then
+        local l, rr, t, b = Call(C_Map and C_Map.GetMapRectOnMap, mapID, onMap)
+        r = (l and rr and t and b and rr > l and b > t) and { l, rr, t, b } or false
+        rects[key] = r
+    end
+    if r then return r[1], r[2], r[3], r[4] end
+end
+
+-- The continent a map is on, or nil (cached).
+local function ContinentOf(mapID)
+    if not mapID then return nil end
+    local cached = continents[mapID]
+    if cached ~= nil then return cached or nil end
+    local found, id = false, mapID
+    for _ = 1, 10 do
+        local info = MapInfo(id)
+        if not info then break end
+        if info.mapType == CONTINENT then found = id break end
+        id = info.parentMapID
+        if not id or id == 0 then break end
+    end
+    continents[mapID] = found
+    return found or nil
+end
+
+-- Every zone on a continent: { uiMapID, ... } (cached).
+local function ZonesOf(continentID)
+    local cached = zonesOn[continentID]
+    if cached then return cached end
+    local out = {}
+    local kids = Call(C_Map and C_Map.GetMapChildrenInfo, continentID, ZONE, true)
+    if type(kids) == "table" then
+        for _, info in ipairs(kids) do
+            if info.mapID and info.mapType == ZONE then out[#out + 1] = info.mapID end
+        end
+    end
+    zonesOn[continentID] = out
+    return out
+end
+
+-- The zones touching host: { uiMapID, ... }.
+local function Neighbours(host)
+    local info = MapInfo(host)
+    if not (info and info.mapType == ZONE) then return {} end
+    local continent = ContinentOf(host)
+    if not continent then return {} end
+    local l, r, t, b = Rect(host, continent)
+    if not l then return {} end
+    local gw, gh = (r - l) * TOUCH, (b - t) * TOUCH
+    local pl, pr, pt, pb = l - gw, r + gw, t - gh, b + gh
+    local out = {}
+    for _, zone in ipairs(ZonesOf(continent)) do
+        if zone ~= host then
+            local zl, zr, zt, zb = Rect(zone, continent)
+            if zl and zl <= pr and zr >= pl and zt <= pb and zb >= pt then out[#out + 1] = zone end
+        end
+    end
+    return out
+end
+
+-- OpenMap's stitched map is up: its view runs past the map underneath.
+local function Stitched()
+    local api = _G.OpenMapAPI
+    if not (api and type(api.WorldFromMap) == "function" and type(api.MapFromWorld) == "function") then
+        return false
+    end
+    return Call(api.IsStitched) and true or false
+end
+
+-- Where a point (0-1) of `source` lands on the map `host` shows, or nil off it.
+local function Place(source, x, y, host)
+    if type(x) ~= "number" or type(y) ~= "number" or not (source and host) then return nil end
+    if source == host then return x, y end
+    if Stitched() then
+        local u, v = Call(OpenMapAPI.WorldFromMap, source, x, y)
+        local px, py
+        if u then px, py = Call(OpenMapAPI.MapFromWorld, host, u, v) end
+        if px then
+            if px >= -REACH and px <= 1 + REACH and py >= -REACH and py <= 1 + REACH then return px, py end
+            return nil
+        end
+    end
+    local continent = ContinentOf(host)
+    if continent and ContinentOf(source) == continent then
+        local sl, sr, st, sb = Rect(source, continent)
+        local hl, hr, ht, hb
+        if host == continent then hl, hr, ht, hb = 0, 1, 0, 1 else hl, hr, ht, hb = Rect(host, continent) end
+        if sl and hl then
+            local px = (sl + x * (sr - sl) - hl) / (hr - hl)
+            local py = (st + y * (sb - st) - ht) / (hb - ht)
+            if px >= 0 and px <= 1 and py >= 0 and py <= 1 then return px, py end
+            return nil
+        end
+    end
+    -- last resort: the client's own conversion
+    if CreateVector2D then
+        local c, world = Call(C_Map and C_Map.GetWorldPosFromMapPos, source, CreateVector2D(x, y))
+        if c and world then
+            local _, pos = Call(C_Map and C_Map.GetMapPosFromWorldPos, c, world, host)
+            local px, py = pos and Call(pos.GetXY, pos)
+            if px and px >= 0 and px <= 1 and py >= 0 and py <= 1 then return px, py end
+        end
+    end
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -148,11 +299,23 @@ end
 -- The map a pass asks: the zone's mapID, its pins acquired in our template and moved by Region Icons
 -- (its stand-in does the moving), nothing removed (a plugin's clean-up would take the shown map's
 -- pins and the earlier neighbours' with it).
-local function StandMap(real, mapID)
+-- `place`: without Region Icons, this addon places the pins itself: the zone point is moved onto the
+-- shown map before the pin is acquired, and a pin off that map is acquired hidden (HandyNotes keeps
+-- calling into every pin it was handed, so it can't be dropped here).
+local function StandMap(real, mapID, place)
     return setmetatable({}, { __index = function(_, k)
         if k == "GetMapID" then return function() return mapID end end
         if k == "AcquirePin" then
-            return function(_, _, ...) return real:AcquirePin(TEMPLATE, ...) end
+            return function(_, _, pluginName, x, y, ...)
+                if place and type(x) == "number" and type(y) == "number" then
+                    local px, py = place(x, y)
+                    if px then return real:AcquirePin(TEMPLATE, pluginName, px, py, ...) end
+                    local pin = real:AcquirePin(TEMPLATE, pluginName, x, y, ...)
+                    if pin and pin.Hide then pin:Hide() end
+                    return pin
+                end
+                return real:AcquirePin(TEMPLATE, pluginName, x, y, ...)
+            end
         end
         if k == "RemovePin" or k == "RemoveAllPinsByTemplate" then return function() end end
         local v = real[k]
@@ -163,10 +326,10 @@ local function StandMap(real, mapID)
     end })
 end
 
-local function Pass(mapID, realMap)
+local function Pass(mapID, realMap, host, place)
     local hn = HandyNotesProvider()
     if not hn then return end
-    local map = StandMap(realMap, mapID)
+    local map = StandMap(realMap, mapID, place)
     local view = setmetatable({ GetMap = function() return map end }, { __index = hn })
     local toldPlugin = false
     for pluginName in pairs(HandyNotesAddon().plugins or {}) do
@@ -195,7 +358,8 @@ local function NewProvider()
     -- Asked for a zone: HandyNotes' plugins of it, acquired on the map it was asked by. Region Icons
     -- runs this once per neighbouring zone on its stand-in map (whose AcquirePin lands the pins on
     -- the shown map, moved; whose RemoveAllData does nothing), so the shown map's own pins and the
-    -- earlier neighbours' stay.
+    -- earlier neighbours' stay. Without Region Icons the shown-map call does that loop here, and
+    -- the pins are moved onto the shown map before they are acquired.
     function p:RefreshAllData()
         local map = self:GetMap()
         if not map then return end
@@ -204,16 +368,24 @@ local function NewProvider()
         if not mapID then return end
 
         local shown = WorldMapFrame and WorldMapFrame.GetMapID and WorldMapFrame:GetMapID()
-        if not shown or mapID == shown then
-            -- the shown map: HandyNotes draws those pins itself; a new set starts here (passes add to it)
-            drawn = 0
+        if not shown then return end
+
+        if mapID ~= shown then
+            -- Region Icons' pass for one neighbouring zone: it moves the pins it acquires itself
+            Pass(mapID, map)
             return
         end
-        local shownInfo = MapInfo(shown)
-        if shownInfo and shownInfo.mapType == 2 then return end    -- a continent: its zone icons stay HandyNotes'
-        if not HandyNotesProvider() then return end
 
-        Pass(mapID, map)
+        -- the shown map: HandyNotes draws those pins itself; a new set starts here (passes add to it)
+        drawn = 0
+        local shownInfo = MapInfo(shown)
+        if shownInfo and shownInfo.mapType == CONTINENT then return end
+        if not HandyNotesProvider() then return end
+        if RegionIconsActive() then return end      -- it runs this provider once per neighbour
+
+        for _, zone in ipairs(Neighbours(shown)) do
+            Pass(zone, map, shown, function(x, y) return Place(zone, x, y, shown) end)
+        end
     end
 
     return p
@@ -234,14 +406,6 @@ local SELF_DRAWN = { "HomeBound" }
 -- asks the client for BlizzardWaypointPinTemplate, which it no longer has, so every pass ended in an
 -- error. Their pass is switched off once the addon is loaded (the same line /regionicons source writes).
 local NOT_PER_ZONE = { "HandyNotes_MapNotes" }
-
-local function AddonLoaded(name)
-    local api = C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns
-    if not api and type(IsAddOnLoaded) == "function" then api = { IsAddOnLoaded = IsAddOnLoaded } end
-    if not api then return false end
-    local ok, loaded = pcall(api.IsAddOnLoaded, name)
-    return ok and loaded or false
-end
 
 local function MarkNotPerZone()
     local db = _G.RegionIconsDB
@@ -313,11 +477,15 @@ SlashCmdList["REGIONICONSHANDYNOTES"] = function()
     local hn = HandyNotesAddon()
     local plugins = 0
     for _ in pairs((hn and hn.plugins) or {}) do plugins = plugins + 1 end
-    Print(("HandyNotes: %s, %d plugins, provider: %s, %d icons for nearby zones last time.")
-        :format(hn and "loaded" or "missing", plugins, added and "added" or "not added yet", drawn))
+    Print(("HandyNotes: %s, %d plugins, provider: %s, %s, %d icons for nearby zones last time.")
+        :format(hn and "loaded" or "missing", plugins, added and "added" or "not added yet",
+            RegionIconsActive() and "neighbour passes by Region Icons" or "own neighbour passes", drawn))
 end
 
 -- for the tests
 function ns._Drawn() return drawn end
 function ns._Provider() return provider end
-function ns._Pass(provider, mapID, realMap) return Pass(provider, mapID, realMap) end
+function ns._Pass(mapID, realMap, host, place) return Pass(mapID, realMap, host, place) end
+function ns._Neighbours(host) return Neighbours(host) end
+function ns._Place(source, x, y, host) return Place(source, x, y, host) end
+function ns._RegionIconsActive() return RegionIconsActive() end

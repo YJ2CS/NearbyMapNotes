@@ -1,0 +1,9 @@
+## Interface: 120105, 120107
+## Title: MapProbe
+## Notes: 只读探针：记录副本里打开世界地图时，谁把地图设成了哪一张（/mapprobe 查看，/mapprobe clear 清空）
+## Author: debug helper
+## Version: 1
+## SavedVariables: MapProbeDB
+## Category: Map & Minimap
+
+MapProbe.lua
