@@ -241,7 +241,15 @@ function NearbyMapNotesPinMixin:OnAcquired(pluginName, x, y, iconpath, scale, al
     self.coord = coord
     self.uiMapID = uiMapID
     self.mapFile = mapFile
-    self:SetPosition(x, y)
+    -- A node without usable coordinates (a plugin's own data gap, or one it acquires before its map
+    -- is known) has nowhere to go: SetPosition takes two numbers. It is kept - HandyNotes goes on
+    -- calling into every pin it was handed - and stays hidden. StandMap's `place` tests the same two
+    -- types before it moves a point.
+    if type(x) == "number" and type(y) == "number" then
+        self:SetPosition(x, y)
+    else
+        self:Hide()
+    end
 
     local profile = HandyNotesProfile()
     local iconScale = (profile and profile.icon_scale) or 1
