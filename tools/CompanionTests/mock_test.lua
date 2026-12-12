@@ -13,7 +13,13 @@ _G.CreateVector2D = Vector
 _G.Enum = { UIMapType = { Continent = 2, Zone = 3 } }
 
 _G.MapCanvasPinMixin = {}
-function MapCanvasPinMixin:SetPosition(x, y) self.x, self.y = x, y end
+function MapCanvasPinMixin:SetPosition(x, y)
+    -- the client's own contract: a point is two numbers, anything else is an error
+    if type(x) ~= "number" or type(y) ~= "number" then
+        error(("SetPosition expects two numbers, got %s and %s"):format(tostring(x), tostring(y)), 2)
+    end
+    self.x, self.y = x, y
+end
 function MapCanvasPinMixin:SetSize(w, h) self.w, self.h = w, h end
 function MapCanvasPinMixin:SetAlpha(a) self.alpha = a end
 function MapCanvasPinMixin:Hide() self.shown = false end
@@ -250,4 +256,15 @@ table.sort(n)
 assert(#n == 2 and n[1] == 36 and n[2] == 37, "neighbours of 84: 36 and 37, got " .. #n)
 assert(#ns2._Neighbours(999) == 0, "a dungeon has no neighbours")
 
-print("Companion mock test OK: own passes, Region Icons passes, stitched placement, neighbourhood")
+-- ---------------------------------------------------------------------------------------------
+-- 4. a node whose coordinates are missing: acquired, never positioned, hidden
+-- ---------------------------------------------------------------------------------------------
+
+pinned = {}
+local noCoords = worldMap:AcquirePin("NearbyMapNotesPinTemplate", "MapNotes", nil, nil, "icon", 1, 1, nil, 84, nil)
+assert(noCoords, "a node without coordinates still gets its pin")
+assert(noCoords.x == nil and noCoords.y == nil, "a node without coordinates is never positioned")
+assert(not noCoords:IsShown(), "a node without coordinates is hidden")
+
+print("Companion mock test OK: own passes, Region Icons passes, stitched placement, neighbourhood, "
+    .. "a node without coordinates")
