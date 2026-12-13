@@ -1001,7 +1001,7 @@ local function LearnedQuests()
 end
 
 local function CanvasSeen(map)
-    local seen = { vignette = {}, offer = {}, at = {} }
+    local seen = { vignette = {}, offer = {}, quest = {}, hubAt = {}, at = {} }
     if map and map.EnumeratePinsByTemplate then
         -- every pin the client (or another addon) already put on this canvas: nothing of ours may be
         -- drawn on top of one. Drawing there duplicated the game's own markers and hid MapNotes'
@@ -1122,9 +1122,63 @@ end
 -- Several quests share one quest giver; the client draws one marker per hub (QuestHubPinMixin) and
 -- lists the rest in its tooltip. Drawing every quest put eight rings on the same point, so one pin
 -- per point is drawn, the most telling of them (important over campaign over the rest).
--- Available quests (the client's QuestOfferDataProvider): the atlas the client's own map legend
--- gives each classification (MapLegendFrameData.lua).
+local function DrawLogQuests(map, zone, host, seen)
+    local api = C_QuestLog
+    if not (api and api.GetNumQuestLogEntries and api.GetInfo and api.GetNextWaypointForMap) then
+        return 0
+    end
+    local best = {}
+    for i = 1, Call(api.GetNumQuestLogEntries) or 0 do
+        local info = Call(api.GetInfo, i)
+        local questID = info and info.questID
+        if type(questID) == "number" then
+            local x, y = Call(api.GetNextWaypointForMap, questID, zone)
+            if type(x) == "number" and type(y) == "number" then
+                local icon = QuestRing(questID)
+                if aoiLog and #aoiLog < 24 then
+                    -- every quest of the log that lands on this zone, with its classification, so a
+                    -- point that picked the wrong marker can be explained
+                    aoiLog[#aoiLog + 1] = ("c%s@%.3f,%.3f:cls%s:%s"):format(tostring(questID), x, y,
+                        tostring(Call(C_QuestInfoSystem and C_QuestInfoSystem.GetQuestClassification, questID)),
+                        icon)
+                end
+                local point = ("%s:%.3f,%.3f"):format(tostring(zone), x, y)
+                local rank = QuestRank(icon)
+                local slot = best[point]
+                if not slot or rank > slot.rank then
+                    best[point] = { rank = rank, id = questID, x = x, y = y, icon = icon,
+                        title = Call(api.GetTitleForQuestID, questID) }
+                end
+            end
+        end
+    end
+    local n = 0
+    for point, pick in pairs(best) do
+        local px, py = Place(zone, pick.x, pick.y, host)
+        if px and Occupied(seen, px, py) and aoiLog then
+            aoiLog[#aoiLog + 1] = ("xQ%s@%.3f,%.3f:occupied"):format(tostring(pick.id), px, py)
+        end
+        if px and not Occupied(seen, px, py) then
+            seen.hubAt[point] = true          -- only a pin really drawn hides an offer there
+            map:AcquirePin(TEMPLATE, "Blizzard", px, py, pick.icon,
+                2.3, nil, "Q" .. pick.id, zone, pick.title)
+            if aoiLog then aoiLog[#aoiLog + 1] = ("Q%s@%.3f,%.3f:%s"):format(
+                tostring(pick.id), px, py, pick.icon) end
+            n = n + 1
+        end
+    end
+    return n
+end
+
+-- Available quests (the client's QuestOfferDataProvider): the yellow "!" of an ordinary one and the
+-- blue "!" of an important one. An offer is not in the quest log, so nothing else lists it; the atlas
+-- is the one the client's map legend uses for that classification (MapLegendFrameData.lua).
+-- Only the two the client does not already put there: an important one (the blue "!") and an
+-- ordinary one (the yellow "!"). The campaign, legendary, meta and daily markers are already drawn
+-- by the game (or MapNotes) and a second copy just sits on top of them, so they are left alone.
 local function OfferIcon(info)
+    -- the atlas the client's own map legend gives an important quest (MapLegendFrameData.lua:
+    -- ImportantQuest, TemplateNames QuestPinTemplate/QuestOfferPinTemplate)
     if info.isImportant then return "atlas:UI-QuestPoiImportant-QuestBang" end
     if info.isDaily then return "atlas:UI-QuestPoiRecurring-QuestBang" end     -- the weekly one (blue)
     if info.isCampaign or info.isLegendary or info.isMeta then return nil end
@@ -1169,21 +1223,9 @@ local function AskQuestLines(zone)
     if api and api.RequestQuestLinesForMap then Call(api.RequestQuestLinesForMap, zone) end
 end
 
--- How telling a marker is when several quests share one quest giver: the client draws one pin per
--- hub (QuestHubPinMixin:DetermineHigherPriorityPin) and prefers a quest offer that is campaign or
--- higher over an active quest. The same order here, so a weekly offer keeps its blue "!" instead of
--- a quest ring taking the point.
-local function MarkRank(atlas, isOffer)
-    if atlas:find("Important") then return 10 end
-    if atlas:find("Campaign") then return 9 end
-    if atlas:find("Recurring") or atlas:find("Legendary") or atlas:find("Wrapper") then return 8 end
-    if isOffer then return 4 end                     -- the plain yellow "!"
-    return 3                                          -- the plain quest ring
-end
-
-local function OfferMarkers(zone, best, seen)
+local function DrawQuestOffers(map, zone, host, seen)
     local api = C_QuestLine
-    if not (api and api.GetAvailableQuestLines) then return end
+    if not (api and api.GetAvailableQuestLines) then return 0 end
     AskQuestLines(zone)
     local lists = {}
     local available = Call(api.GetAvailableQuestLines, zone)
@@ -1192,6 +1234,7 @@ local function OfferMarkers(zone, best, seen)
         local forced = Call(api.GetForceVisibleQuests, zone)
         if type(forced) == "table" then lists[#lists + 1] = forced end
     end
+    local n = 0
     for _, list in ipairs(lists) do
         for _, entry in ipairs(list) do
             local info = type(entry) == "table" and entry or nil
@@ -1199,78 +1242,30 @@ local function OfferMarkers(zone, best, seen)
                 info = Call(api.GetQuestLineInfo, entry, zone, false)       -- a forced-visible id
             end
             local questID = info and info.questID
+            local x, y = info and info.x, info and info.y
             local key = type(questID) == "number" and (tostring(zone) .. ":" .. questID) or nil
             if key and not seen.offer[key] and OfferShown(info)
                 and StartsOn(info.startMapID, zone)
-                and type(info.x) == "number" and type(info.y) == "number" then
+                and type(x) == "number" and type(y) == "number" then
                 local learned = LearnedOffers()
                 local icon = learned and learned[questID] and ("atlas:" .. learned[questID])
                     or OfferIcon(info)
-                if icon then
-                    seen.offer[key] = true
-                    local point = ("%s:%.3f,%.3f"):format(tostring(zone), info.x, info.y)
-                    local rank = MarkRank(icon, true)
-                    local slot = best[point]
-                    if not slot or rank > slot.rank then
-                        best[point] = { rank = rank, id = questID, x = info.x, y = info.y, icon = icon,
-                            title = info.questName, kind = "O" }
-                    end
-                end
-            end
-        end
-    end
-end
-
--- Quests of the log on the zone: the client's GetQuestsOnMap answers only for a map it has loaded,
--- so the demoted city's quests come from the log, placed by GetNextWaypointForMap.
-local function QuestMarkers(zone, best)
-    local api = C_QuestLog
-    if not (api and api.GetNumQuestLogEntries and api.GetInfo and api.GetNextWaypointForMap) then return end
-    for i = 1, Call(api.GetNumQuestLogEntries) or 0 do
-        local info = Call(api.GetInfo, i)
-        local questID = info and info.questID
-        if type(questID) == "number" then
-            local x, y = Call(api.GetNextWaypointForMap, questID, zone)
-            if type(x) == "number" and type(y) == "number" then
-                local icon = QuestRing(questID)
-                if aoiLog and #aoiLog < 24 then
-                    -- every quest of the log that lands on this zone, with its classification, so a
-                    -- point that picked the wrong marker can be explained
-                    aoiLog[#aoiLog + 1] = ("c%s@%.3f,%.3f:cls%s:%s"):format(tostring(questID), x, y,
-                        tostring(Call(C_QuestInfoSystem and C_QuestInfoSystem.GetQuestClassification, questID)),
-                        icon)
-                end
                 local point = ("%s:%.3f,%.3f"):format(tostring(zone), x, y)
-                local rank = MarkRank(icon, false)
-                local slot = best[point]
-                if not slot or rank > slot.rank then
-                    best[point] = { rank = rank, id = questID, x = x, y = y, icon = icon,
-                        title = Call(api.GetTitleForQuestID, questID), kind = "Q" }
+                local px, py
+                if icon and not seen.hubAt[point] then px, py = Place(zone, x, y, host) end
+                if px and Occupied(seen, px, py) and aoiLog then
+                    aoiLog[#aoiLog + 1] = ("xO%s@%.3f,%.3f:occupied"):format(tostring(questID), px, py)
+                end
+                if px and not Occupied(seen, px, py) then
+                    seen.offer[key] = true
+                    map:AcquirePin(TEMPLATE, "Blizzard", px, py, icon,
+                        2.3, nil, "O" .. questID, zone, info.questName)
+                    if aoiLog then
+                        aoiLog[#aoiLog + 1] = ("O%s@%.3f,%.3f:%s"):format(tostring(questID), px, py, icon)
+                    end
+                    n = n + 1
                 end
             end
-        end
-    end
-end
-
--- One marker per quest giver, the most telling of them: quest rings and available quests compete in
--- the same table, so the weekly offer's blue "!" is not hidden by a plain ring on the same point.
-local function DrawQuestMarkers(map, zone, host, seen)
-    local best = {}
-    QuestMarkers(zone, best)
-    OfferMarkers(zone, best, seen)
-    local n = 0
-    for point, pick in pairs(best) do
-        local px, py = Place(zone, pick.x, pick.y, host)
-        local blocked = px and Occupied(seen, px, py)
-        if blocked and aoiLog then
-            aoiLog[#aoiLog + 1] = ("x%s%s@%.3f,%.3f:occupied"):format(pick.kind, tostring(pick.id), px, py)
-        end
-        if px and not blocked then
-            map:AcquirePin(TEMPLATE, "Blizzard", px, py, pick.icon,
-                2.3, nil, pick.kind .. pick.id, zone, pick.title)
-            if aoiLog then aoiLog[#aoiLog + 1] = ("%s%s@%.3f,%.3f:%s"):format(
-                pick.kind, tostring(pick.id), px, py, pick.icon) end
-            n = n + 1
         end
     end
     return n
@@ -1279,7 +1274,8 @@ end
 -- Every Blizzard world map pin of a zone the client would otherwise not draw on the host map.
 local function DrawBlizzard(map, zone, host, seen)
     local n = DrawAreaPOIs(map, zone, host, seen)
-    n = n + DrawQuestMarkers(map, zone, host, seen)
+    n = n + DrawLogQuests(map, zone, host, seen)
+    n = n + DrawQuestOffers(map, zone, host, seen)
     n = n + DrawVignettes(map, zone, host, seen)
     return n
 end
