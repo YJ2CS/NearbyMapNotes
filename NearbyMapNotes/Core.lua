@@ -757,6 +757,54 @@ local function StandMap(real, mapID, place)
     end })
 end
 
+-- HereBeDragons, HandyNotes' own dependency, for the one translation a node needs: a node that names
+-- another map than the one its plugin was asked for is moved into that map's coordinates first.
+local function HereBeDragons()
+    if type(LibStub) ~= "function" then return nil end
+    local ok, hbd = pcall(LibStub, "HereBeDragons-2.0", true)
+    return ok and hbd or nil
+end
+
+-- HandyNotes' RefreshPlugin is a shared method on its provider, and other addons hook it:
+-- HandyNotes_Homestead's hook adds a pixel to every one of its own pins each time it sees a call for
+-- "Homestead" (GrowVendorPinSize, "safe only on HNH's own refresh"). Calling it from our passes made
+-- its furniture pins grow once per neighbouring zone on every map open. Its body is short and
+-- stable (HandyNotes.lua: enabled check, the plugin's node iterator, an optional zone translation,
+-- then the pin), so the passes do it themselves and only draw pins.
+local function DrawPlugin(view, pluginName, mapID)
+    local hn = HandyNotesAddon()
+    local handler = hn and hn.plugins and hn.plugins[pluginName]
+    local prof = hn and hn.db and hn.db.profile
+    if not handler then return end
+    if prof and prof.enabledPlugins and not prof.enabledPlugins[pluginName] then return end
+    local get = handler.GetNodes2
+    if type(get) ~= "function" then
+        -- a plugin still on the legacy GetNodes iterator: only HandyNotes has its mapFile/level
+        -- translation, and no plugin that hooks RefreshPlugin uses that iterator
+        local p = HandyNotesProvider()
+        if p then p.RefreshPlugin(view, pluginName) end
+        return
+    end
+    local map = view.GetMap and view:GetMap()
+    if not map then return end
+    local iter, state, first = Call(get, handler, mapID, false)
+    if type(iter) ~= "function" then return end
+    local hbd = HereBeDragons()
+    for coord, nodeMap, iconpath, scale, alpha in iter, state, first do
+        if type(coord) == "number" then
+            local x, y = math.floor(coord / 10000) / 10000, (coord % 10000) / 10000
+            if nodeMap and nodeMap ~= mapID and hbd and type(hbd.TranslateZoneCoordinates) == "function" then
+                local tx, ty = Call(hbd.TranslateZoneCoordinates, hbd, x, y, nodeMap, mapID)
+                if type(tx) == "number" and type(ty) == "number" then x, y = tx, ty end
+            end
+            if x and y then
+                map:AcquirePin(TEMPLATE, pluginName, x, y, iconpath, scale or 1.0, alpha or 1.0,
+                    coord, nodeMap or mapID, nil)
+            end
+        end
+    end
+end
+
 -- MapNotes' own "hide all icons" switch (the world map button in its corner, middle/right click).
 -- It hides MapNotes' layer without telling HandyNotes, so the pins here have to honour it too.
 -- MapNotes keeps its settings in a plain AceDB global ("HandyNotes_MapNotesRetailDB", the addon is
@@ -798,6 +846,12 @@ end
 -- save): /nmn mapnotes toggles the MapNotes pins on the nearby zones.
 local function MapNotesOff()
     return NearbyMapNotesDB and NearbyMapNotesDB.mapNotesOff == true
+end
+
+-- The client's own pins (area POIs, quests, world quests, vignettes) of the player's map, bridged
+-- onto the shown one. On unless switched off: /nmn blizzard.
+local function BlizzardOff()
+    return NearbyMapNotesDB and NearbyMapNotesDB.blizzardOff == true
 end
 
 -- Whether MapNotes draws anything on the map `host`: its map button switches differ by what is on
@@ -883,6 +937,66 @@ local function DrawAreaPOIs(map, zone, host)
     return n
 end
 
+-- A vector2 (or a plain { x, y } / { [1], [2] }) as two numbers.
+local function XY(pos)
+    if type(pos) ~= "table" then return nil end
+    local x, y
+    if type(pos.GetXY) == "function" then x, y = Call(pos.GetXY, pos) end
+    if type(x) ~= "number" then x, y = pos.x or pos[1], pos.y or pos[2] end
+    return x, y
+end
+
+-- What the canvas already carries, so nothing is drawn twice: the client draws its vignettes for
+-- the map underneath itself.
+local function CanvasSeen(map)
+    local seen = { vignette = {} }
+    if map and map.EnumeratePinsByTemplate then
+        for _, template in ipairs({ "VignettePinTemplate", "VignettePinPOIButtonTemplate" }) do
+            local ok, iter = pcall(map.EnumeratePinsByTemplate, map, template)
+            if ok and type(iter) == "function" then
+                for pin in iter do
+                    if pin and pin.vignetteGUID then seen.vignette[pin.vignetteGUID] = true end
+                end
+            end
+        end
+    end
+    return seen
+end
+
+-- Vignettes: treasures, rares, chests, world events - the client's own map pins, positioned by the
+-- same API it uses (C_VignetteInfo.GetVignettePosition), so the atlas and the point are its own.
+local function DrawVignettes(map, zone, host, seen)
+    local api = C_VignetteInfo
+    if not (api and api.GetVignettes and api.GetVignetteInfo and api.GetVignettePosition) then return 0 end
+    local guids = Call(api.GetVignettes)
+    if type(guids) ~= "table" then return 0 end
+    local n = 0
+    for _, guid in ipairs(guids) do
+        local info = Call(api.GetVignetteInfo, guid)
+        local atlas = info and info.atlasName
+        if info and info.onWorldMap and not info.mapPin and type(atlas) == "string" and atlas ~= ""
+            and not seen.vignette[guid] then
+            local x, y = XY(Call(api.GetVignettePosition, guid, zone))
+            local px, py
+            if x and y then px, py = Place(zone, x, y, host) end
+            if px then
+                map:AcquirePin(TEMPLATE, "Blizzard", px, py, "atlas:" .. atlas,
+                    2.3, nil, tostring(guid), zone, info.name)
+                if aoiLog then aoiLog[#aoiLog + 1] = ("V%s@%.3f,%.3f"):format(tostring(guid), px, py) end
+                n = n + 1
+            end
+        end
+    end
+    return n
+end
+
+-- Every Blizzard world map pin of a zone the client would otherwise not draw on the host map.
+local function DrawBlizzard(map, zone, host, seen)
+    local n = DrawAreaPOIs(map, zone, host)
+    n = n + DrawVignettes(map, zone, host, seen)
+    return n
+end
+
 local function Pass(mapID, realMap, host, place)
     local hn = HandyNotesProvider()
     if not hn then return nil end
@@ -898,7 +1012,7 @@ local function Pass(mapID, realMap, host, place)
             -- its own map button switched the layer off; HandyNotes does not know about that switch
         else
         local got = drawn                                                               -- [probe]
-        local ok, err = pcall(hn.RefreshPlugin, view, pluginName)
+        local ok, err = pcall(DrawPlugin, view, pluginName, mapID)
         if drawn > got then counts[#counts + 1] = pluginName .. ":" .. (drawn - got) end -- [probe]
         if not ok then
             errors[#errors + 1] = pluginName .. ":" .. tostring(err)                    -- [probe]
@@ -979,8 +1093,10 @@ local function NewProvider()
         -- only for the map underneath, so they are drawn here like the zones' pins
         local aois, aoiErr = 0, nil                                              -- [probe]
         aoiLog = {}                                                                 -- [probe]
-        for _, zone in ipairs(PlayerMaps(shown)) do
-            local ok, n = pcall(DrawAreaPOIs, map, zone, shown)
+        local blizzard = not BlizzardOff()
+        local seen = blizzard and CanvasSeen(map) or nil
+        for _, zone in ipairs(blizzard and PlayerMaps(shown) or {}) do
+            local ok, n = pcall(DrawBlizzard, map, zone, shown, seen)
             if ok then aois = aois + n else aoiErr = tostring(n) end
         end
 
@@ -1216,6 +1332,12 @@ SLASH_NEARBYMAPNOTES1 = "/nearbymapnotes"
 SLASH_NEARBYMAPNOTES2 = "/nmn"
 SlashCmdList["NEARBYMAPNOTES"] = function(msg)
     msg = (msg or ""):lower()
+    if msg:match("blizzard") then
+        NearbyMapNotesDB.blizzardOff = not (NearbyMapNotesDB and NearbyMapNotesDB.blizzardOff)
+        if provider then provider:RefreshAllData() end
+        Print("Blizzard pins on nearby zones: " .. (NearbyMapNotesDB.blizzardOff and "off" or "on"))
+        return
+    end
     if msg:match("mapnotes") then
         NearbyMapNotesDB.mapNotesOff = not (NearbyMapNotesDB and NearbyMapNotesDB.mapNotesOff)
         if provider then provider:RefreshAllData() end

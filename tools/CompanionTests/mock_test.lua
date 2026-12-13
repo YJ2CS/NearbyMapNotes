@@ -10,7 +10,9 @@ local function near(a, b, eps) return type(a) == "number" and math.abs(a - b) <=
 
 local function Vector(x, y) return { x = x, y = y, GetXY = function(self) return self.x, self.y end } end
 _G.CreateVector2D = Vector
-_G.Enum = { UIMapType = { Continent = 2, Zone = 3 } }
+_G.Enum = { UIMapType = { Continent = 2, Zone = 3 },
+    QuestClassification = { Normal = 0, Important = 7, Campaign = 5, Legendary = 6, Meta = 3,
+        Recurring = 2, BonusObjective = 8, Threat = 9 } }
 
 _G.MapCanvasPinMixin = {}
 function MapCanvasPinMixin:SetPosition(x, y)
@@ -59,7 +61,15 @@ _G.SlashCmdList = SlashCmdList
 local pinned = {}
 local function NewPin(pluginName, x, y, icon, scale, alpha, coord, uiMapID, mapFile)
     local pin = CreateFromMixins(_G.NearbyMapNotesPinMixin)
-    pin.texture = { SetTexCoord = function() end, SetVertexColor = function() end, SetTexture = function() end }
+    local texture = { SetTexCoord = function() end, SetVertexColor = function() end,
+        SetTexture = function(self, tex) self.tex = tex end }
+    function texture:SetAtlas(name) self.atlas = name end
+    pin.texture = texture
+    -- the glyph layer a quest POI carries inside its ring
+    pin.bang = { SetSize = function(self, w, h) self.w, self.h = w, h end,
+        SetAtlas = function(self, name) self.atlas = name end,
+        Show = function(self) self.shown = true end,
+        Hide = function(self) self.shown = false end }
     if pin.OnLoad then pin:OnLoad() end
     pin:OnAcquired(pluginName, x, y, icon, scale, alpha, coord, uiMapID, mapFile)
     pinned[#pinned + 1] = pin
@@ -73,6 +83,11 @@ function worldMap:AddDataProvider(p) self.provider = p end
 function worldMap:AcquirePin(template, ...)
     if template ~= "NearbyMapNotesPinTemplate" then fail("unexpected template " .. tostring(template)) end
     return NewPin(...)
+end
+function worldMap:EnumeratePinsByTemplate(template)
+    local list = self.pinTemplates and self.pinTemplates[template] or {}
+    local i = 0
+    return function() i = i + 1; return list[i] end
 end
 function worldMap:RemoveAllPinsByTemplate(template)
     if template ~= "NearbyMapNotesPinTemplate" then fail("unexpected template " .. tostring(template)) end
@@ -108,13 +123,38 @@ local bestMap                       -- C_Map.GetBestMapForUnit: nil unless a sce
 -- the client's own area POIs of a map (Blizzard draws them for the shown map only)
 C_AreaPoiInfo = {
     GetAreaPOIForMap = function(id) return id == 88 and { 501 } or {} end,
+    GetQuestHubsForMap = function(id) return id == 88 and { 601 } or {} end,
     GetAreaPOIInfo = function(_, id)
+        if id == 601 then
+            return { atlasName = "QuestHubBang", name = "Quest Hub",
+                position = { GetXY = function() return 0.4, 0.4 end } }
+        end
         if id ~= 501 then return nil end
         return { atlasName = "LorewalkingTest", name = "Lorewalker Apprentice",
             position = { GetXY = function() return 0.5, 0.5 end } }
     end,
 }
 
+-- the client's own quest / task / vignette data of a map
+C_QuestLog = {
+    GetQuestsOnMap = function(id)
+        if id ~= 88 then return {} end
+        return { { questID = 7001, x = 0.5, y = 0.5 } }        -- the blue "important" one
+    end,
+    GetTitleForQuestID = function(id) return "Quest " .. tostring(id) end,
+    IsComplete = function() return false end,
+    GetQuestTagInfo = function() return nil end,
+}
+-- the client's available quests: not in the log, so its own list (the blue "!" among them)
+local questLineAsked = {}
+C_QuestLine = {
+    RequestQuestLinesForMap = function(id) questLineAsked[id] = true end,
+    GetAvailableQuestLines = function(id)
+        if id ~= 88 then return {} end
+        return { { questID = 7003, x = 0.5, y = 0.5, startMapID = 88, questName = "Offer" } }
+    end,
+    GetForceVisibleQuests = function() return {} end,
+}
 C_Map = {
     GetBestMapForUnit = function() return bestMap end,
     GetMapInfo = function(id) return maps[id] end,
@@ -136,24 +176,42 @@ C_Map = {
     GetMapPosFromWorldPos = function() return nil end,
 }
 
+C_VignetteInfo = {
+    GetVignettes = function() return { "vignette-1" } end,
+    GetVignetteInfo = function(guid)
+        if guid ~= "vignette-1" then return nil end
+        return { onWorldMap = true, atlasName = "VignetteChest", name = "Chest" }
+    end,
+    GetVignettePosition = function(guid, id)
+        if guid ~= "vignette-1" or id ~= 88 then return nil end
+        return { GetXY = function() return 0.5, 0.5 end }
+    end,
+}
+
 -- addon presence: Region Icons off for the first half, on for the second
 _G.RegionIconsDB = nil
 local loadedAddons = { HandyNotes = true, HandyNotes_MapNotes = true }
 _G.C_AddOns = { IsAddOnLoaded = function(_, name) return loadedAddons[name] == true end }
 
+local refreshPluginCalls = 0        -- HandyNotes' shared method: a pass must not go through it
+
 local function HandyNotes()
     return {
-        db = { profile = { icon_scale = 1, icon_alpha = 1 } },
-        plugins = { MapNotes = true },
+        db = { profile = { icon_scale = 1, icon_alpha = 1, enabledPlugins = { MapNotes = true } } },
+        -- three nodes of the map the plugin is asked for: an inside one, a corner, one far off
+        plugins = { MapNotes = { GetNodes2 = function(_, id)
+            local nodes = { { 50005000, id, "icon", 1, 1 }, { 0, id, "icon", 1, 1 },
+                { 90009000, id, "icon", 1, 1 } }
+            local i = 0
+            return function()
+                i = i + 1
+                local n = nodes[i]
+                if not n then return nil end
+                return n[1], n[2], n[3], n[4], n[5]
+            end
+        end } },
         WorldMapDataProvider = {
-            -- draws three nodes of the map it is asked for: an inside one, a corner, one far off
-            RefreshPlugin = function(_, name)
-                local map = _.GetMap()
-                local id = map:GetMapID()
-                map:AcquirePin("HandyNotesWorldMapPinTemplate", name, 0.5, 0.5, "icon", 1, 1, 50000500, id, nil)
-                map:AcquirePin("HandyNotesWorldMapPinTemplate", name, 0.0, 0.0, "icon", 1, 1, 0, id, nil)
-                map:AcquirePin("HandyNotesWorldMapPinTemplate", name, 0.9, 0.9, "icon", 1, 1, 90009000, id, nil)
-            end,
+            RefreshPlugin = function() refreshPluginCalls = refreshPluginCalls + 1 end,
         },
     }
 end
@@ -181,6 +239,7 @@ assert(_G.RegionIconsDB == nil, "nothing written into Region Icons' saved variab
 provider.map = worldMap
 provider:RefreshAllData()
 assert(#pinned == 6, "two neighbours, three nodes each: got " .. #pinned)
+assert(refreshPluginCalls == 0, "a pass draws the nodes itself, never through the shared method")
 local fromZone = {}
 for _, pin in ipairs(pinned) do fromZone[pin.uiMapID] = (fromZone[pin.uiMapID] or 0) + 1 end
 assert(fromZone[37] == 3 and fromZone[36] == 3, "pins from both neighbours")
@@ -192,7 +251,7 @@ local byKey = {}
 for _, pin in ipairs(pinned) do byKey[pin.uiMapID .. ":" .. tostring(pin.coord)] = pin end
 
 -- 37 overlaps 84 (0.30..0.60 against 0.40..0.46): (0.5,0.5) -> ((0.45-0.40)/0.06) = 0.8333
-local inside = byKey["37:50000500"]
+local inside = byKey["37:50005000"]
 assert(inside and near(inside.x, 0.8333, 1e-3) and near(inside.y, 0.8333, 1e-3) and inside:IsShown(),
     ("37's middle placed at %s/%s shown=%s"):format(tostring(inside and inside.x),
         tostring(inside and inside.y), tostring(inside and inside:IsShown())))
@@ -203,7 +262,7 @@ assert(corner and near(corner.x, 1) and near(corner.y, 0) and corner:IsShown(),
 -- off the shown map: acquired hidden, so HandyNotes' own calls into them still work
 assert(byKey["37:0"] and not byKey["37:0"]:IsShown(), "a node off the shown map is acquired hidden")
 assert(byKey["37:90009000"] and not byKey["37:90009000"]:IsShown(), "past 0-1 without the stitched map: hidden")
-assert(byKey["36:50000500"] and not byKey["36:50000500"]:IsShown(), "a far corner of the touching zone: hidden")
+assert(byKey["36:50005000"] and not byKey["36:50005000"]:IsShown(), "a far corner of the touching zone: hidden")
 assert(#pinned == 6, "the corner nodes still got pins (HandyNotes keeps calling into them)")
 
 -- the shown map itself is never drawn: HandyNotes does that
@@ -298,11 +357,11 @@ local mid
 for _, pin in ipairs(pinned) do
     if pin.uiMapID == 88 then
         city = city + 1
-        if pin.coord == 50000500 then mid = pin end
+        if pin.coord == 50005000 then mid = pin end
     end
 end
-assert(#pinned == 10, "two neighbours, the city and its area POI: got " .. #pinned)
-assert(city == 4, "the city's own pins and its area POI are drawn too: got " .. city)
+assert(#pinned == 11, "two neighbours, the city and its Blizzard pins: got " .. #pinned)
+assert(city == 5, "the city's own pins and its Blizzard pins are drawn too: got " .. city)
 assert(mid and near(mid.x, 0.3) and near(mid.y, 0.3) and mid:IsShown(),
     ("the city's middle placed at %s/%s on the zone"):format(tostring(mid and mid.x), tostring(mid and mid.y)))
 
@@ -340,10 +399,10 @@ _G.RegionIconsDB = { enabled = true, off = {} }
 bestMap = 88
 pinned = {}
 provider:RefreshAllData()
-assert(#pinned == 10, "neighbours, the demoted city and its area POI drawn here: got " .. #pinned)
+assert(#pinned == 11, "neighbours, the demoted city and its Blizzard pins drawn here: got " .. #pinned)
 local city = 0
 for _, pin in ipairs(pinned) do if pin.uiMapID == 88 then city = city + 1 end end
-assert(city == 4, "the city's pins and its area POI are among them: got " .. city)
+assert(city == 5, "the city's pins and its Blizzard pins are among them: got " .. city)
 
 -- ---------------------------------------------------------------------------------------------
 -- 6. Region Icons' own switches: off leaves the passes to this addon, its "other addons" off hides it
@@ -353,13 +412,13 @@ _G.RegionIconsDB = { enabled = false, off = {} }
 assert(not ns._RegionIconsActive(), "Region Icons switched off: own passes")
 pinned = {}
 provider:RefreshAllData()
-assert(#pinned == 10, "off: the neighbours, the city and its POI drawn here, got " .. #pinned)
+assert(#pinned == 11, "off: the neighbours, the city and its Blizzard pins drawn here, got " .. #pinned)
 
 _G.RegionIconsDB = { enabled = true, worldmap = false, off = {} }
 assert(not ns._RegionIconsActive(), "its world map switched off: own passes")
 pinned = {}
 provider:RefreshAllData()
-assert(#pinned == 10, "world map off: drawn here too, got " .. #pinned)
+assert(#pinned == 11, "world map off: drawn here too, got " .. #pinned)
 
 _G.RegionIconsDB = { enabled = true, addons = false, off = {} }
 pinned = {}
@@ -393,5 +452,29 @@ assert(noCoords, "a node without coordinates still gets its pin")
 assert(noCoords.x == nil and noCoords.y == nil, "a node without coordinates is never positioned")
 assert(not noCoords:IsShown(), "a node without coordinates is hidden")
 
+-- ---------------------------------------------------------------------------------------------
+-- 8. the client's other pins of the player's map: area POIs and vignettes, bridged
+-- ---------------------------------------------------------------------------------------------
+
+worldMap.mapID = 37
+bestMap = 88
+pinned = {}
+provider:RefreshAllData()
+
+local byCoord = {}
+for _, pin in ipairs(pinned) do if pin.coord then byCoord[pin.coord] = pin end end
+assert(byCoord["vignette-1"], "the city's vignette is bridged")
+assert(byCoord["vignette-1"].mapFile == "Chest", "the vignette keeps its own name")
+
+-- /nmn blizzard off: none of them
+NearbyMapNotesDB.blizzardOff = true
+pinned = {}
+provider:RefreshAllData()
+for _, pin in ipairs(pinned) do
+    assert(pin.pluginName ~= "Blizzard", "blizzard pins off: " .. tostring(pin.coord))
+end
+NearbyMapNotesDB.blizzardOff = nil
+
 print("Companion mock test OK: own passes, Region Icons passes, stitched placement, neighbourhood, "
-    .. "a demoted city drawn on its zone, Region Icons' switches obeyed, a node without coordinates")
+    .. "a demoted city drawn on its zone, Region Icons' switches obeyed, a node without coordinates, "
+    .. "the client's own area POIs and vignettes bridged once")
