@@ -70,6 +70,41 @@ The two repositories deliberately do not share history: this one also carries th
 - [ ] both READMEs updated, same content
 - [ ] public snapshot pushed and verified (step 4 above)
 
+## Never draw a pin where the game already has one
+
+Blizzard's providers and the HandyNotes plugins already put their markers on the shown
+map; anything this addon draws for a *neighbouring* zone must not land on top of one of
+them. Three times a bridge drew its own marker onto a point that already carried the
+game's (dark quest rings over MapNotes' quest icons, a second campaign shield on the
+game's own, a world-quest star where the client had drawn its marker), and each time the
+fix was to find out what the client really draws there, not to try another atlas.
+
+Rules, in order:
+
+1. **Position first.** `CanvasSeen` collects every pin the canvas already holds
+   (`EnumerateAllPins`, falling back to the templates the client uses) and `Occupied`
+   drops anything of ours within 0.006 of one on the shown map. Keep that check on every
+   new drawer.
+2. **One marker per point.** Several quests share a quest giver; the client draws one pin
+   per hub and lists the rest in its tooltip (`QuestHubPinMixin`). Drawing one pin per
+   quest piles them up.
+3. **Learn the art, never guess it.** A pin of the client's own carries what it draws:
+   `QuestOfferPinTemplate.questIcon` for an available quest, `QuestPinTemplate.NormalTexture`
+   for a quest ring. Both are recorded per quest in `NearbyMapNotesDB.offerAtlas` /
+   `questAtlas` while that map is shown, and reused verbatim. Atlas names from a legend
+   table (`MapLegendFrameData.lua`) are a last resort: `UI-QuestPoiImportant-QuestBang`
+   renders empty, `importantavailablequesticon` is not the blue "!".
+4. **Two layers, not one.** A quest pin is a ring (`UI-QuestPoi*-QuestNumber`) plus a
+   centre glyph (`Quest-In-Progress-Icon-yellow` / `…QuestBangTurnIn`); a world quest is
+   `worldquest-questmarker-epic` plus the glyph from `QuestUtil.GetWorldQuestAtlasInfo`.
+   Draw only the ring and it reads as a different icon.
+5. **A missing atlas is silent.** `SetAtlas` is called through `pcall`; a wrong name draws
+   nothing at all, so check the pin the client itself drew instead of assuming.
+
+The probe (`NearbyMapNotesDB.trace`, `aoi` / `pois`) is the evidence: `aoi` lists every
+marker this addon drew (`Q…@x,y:atlas`, `O…`, `H…`, `V…`), `pois` dumps what the client
+put on the same canvas with its `NormalTexture` / `Display` / `Texture` atlases.
+
 ## Releases
 
 The zip is built from `HEAD` with `git archive`, so commit first; it holds the two

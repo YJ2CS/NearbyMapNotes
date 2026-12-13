@@ -454,8 +454,17 @@ local function PinDetails(template, limit)
         if type(pin.questID) == "number" then
             title = " title=" .. tostring(Call(C_QuestLog and C_QuestLog.GetTitleForQuestID, pin.questID))
         end
-        out[#out + 1] = ("(%.3f,%.3f){%s}%s"):format(x or -1, y or -1,
-            table.concat(fields, ","), title)
+        -- the art the client itself put on this pin: ring, centre glyph, single texture
+        local art = {}
+        for _, key in ipairs({ "NormalTexture", "Display", "Texture" }) do
+            local t = pin[key]
+            if t and t.GetAtlas then
+                local a = Call(t.GetAtlas, t)
+                if a then art[#art + 1] = key .. "=" .. tostring(a) end
+            end
+        end
+        out[#out + 1] = ("(%.3f,%.3f){%s}%s%s"):format(x or -1, y or -1,
+            table.concat(fields, ","), title, #art > 0 and (" atlas{" .. table.concat(art, ",") .. "}") or "")
     end)
     return #out > 0 and (template .. ":" .. table.concat(out, " ")) or nil
 end
@@ -900,10 +909,21 @@ local function MapNotesShownFor(host, zone)
     return true
 end
 
+-- Is the client already showing something at that point of the shown map? (positions are in the
+-- shown map's 0..1 space, i.e. after Place)
+local OCCUPIED = 0.006
+local function Occupied(seen, px, py)
+    if not (seen and seen.at) then return false end
+    for _, p in ipairs(seen.at) do
+        if math.abs(p[1] - px) <= OCCUPIED and math.abs(p[2] - py) <= OCCUPIED then return true end
+    end
+    return false
+end
+
 -- The client's own area points of interest (portals, vaults, NPCs like a Lorewalker apprentice):
 -- Blizzard draws them for the map underneath only, so a city demoted to its zone loses them.
 local aoiLog                                                                      -- [probe]
-local function DrawAreaPOIs(map, zone, host)
+local function DrawAreaPOIs(map, zone, host, seen)
     local api = C_AreaPoiInfo
     if not (api and api.GetAreaPOIForMap and api.GetAreaPOIInfo) then return 0 end
     local ids = Call(api.GetAreaPOIForMap, zone)
@@ -923,7 +943,7 @@ local function DrawAreaPOIs(map, zone, host)
         end
         local px, py
         if x and y and icon then px, py = Place(zone, x, y, host) end   -- (and: only one value!)
-        if px then
+        if px and not Occupied(seen, px, py) then
             -- HandyNotes' own nodes come with a node scale; a Blizzard POI has none. At 2.3 the pin
             -- is 12 * 2.3 ≈ 28 px, the size the client's own AreaPOIPinTemplate uses (measured 25-32
             -- across zooms), a little larger than HandyNotes' 18 px nodes - as the client draws them
@@ -948,14 +968,84 @@ end
 
 -- What the canvas already carries, so nothing is drawn twice: the client draws its vignettes for
 -- the map underneath itself.
+-- The client's own offer pins carry the atlas they draw (QuestOfferPinMixin keeps it in
+-- self.questIcon and puts it on QuestOfferPinTemplate.Texture). Learned per quest while that map is
+-- shown, a bridged offer wears exactly the same art - no atlas name guessed from a legend table.
+local function LearnedOffers()
+    local db = _G.NearbyMapNotesDB
+    if type(db) ~= "table" then return nil end
+    db.offerAtlas = db.offerAtlas or {}
+    return db.offerAtlas
+end
+
+-- The client's own quest pins carry the ring they draw (POIButton_GetAtlasInfoNormal puts it on
+-- NormalTexture). Learned per quest while that map is shown, so a bridged quest wears the same ring
+-- the game draws for it - the blue one of an important quest included.
+local function LearnedQuests()
+    local db = _G.NearbyMapNotesDB
+    if type(db) ~= "table" then return nil end
+    db.questAtlas = db.questAtlas or {}
+    return db.questAtlas
+end
+
 local function CanvasSeen(map)
-    local seen = { vignette = {}, offer = {} }
+    local seen = { vignette = {}, offer = {}, quest = {}, hubAt = {}, at = {} }
     if map and map.EnumeratePinsByTemplate then
+        -- every pin the client (or another addon) already put on this canvas: nothing of ours may be
+        -- drawn on top of one. Drawing there duplicated the game's own markers and hid MapNotes'
+        -- icons, three times now: the check is by position, so it holds for any pin type.
+        local function take(pin)
+            -- a pin the client keeps but does not show (MapNotes hides the game's own marker where
+            -- it draws its own) is no reason to drop ours: nothing of the game is on screen there
+            if pin.IsShown and not pin:IsShown() then return end
+            local x, y = Call(pin.GetPosition, pin)
+            if type(x) == "number" and type(y) == "number" then seen.at[#seen.at + 1] = { x, y } end
+        end
+        local okAll, iterAll = false, nil
+        if map.EnumerateAllPins then okAll, iterAll = pcall(map.EnumerateAllPins, map) end
+        if okAll and type(iterAll) == "function" then
+            for pin in iterAll do if pin then take(pin) end end
+        else
+            for _, template in ipairs({ "AreaPOIPinTemplate", "QuestPinTemplate", "QuestOfferPinTemplate",
+                "QuestHubPinTemplate", "VignettePinTemplate", "VignettePinPOIButtonTemplate",
+                "WorldQuestPinTemplate", "BonusObjectivePinTemplate", "QuestBlobPinTemplate" }) do
+                local ok, iter = pcall(map.EnumeratePinsByTemplate, map, template)
+                if ok and type(iter) == "function" then
+                    for pin in iter do if pin then take(pin) end end
+                end
+            end
+        end
         for _, template in ipairs({ "VignettePinTemplate", "VignettePinPOIButtonTemplate" }) do
             local ok, iter = pcall(map.EnumeratePinsByTemplate, map, template)
             if ok and type(iter) == "function" then
                 for pin in iter do
                     if pin and pin.vignetteGUID then seen.vignette[pin.vignetteGUID] = true end
+                end
+            end
+        end
+        local learnedQ = LearnedQuests()
+        local okQ, iterQ = pcall(map.EnumeratePinsByTemplate, map, "QuestPinTemplate")
+        if okQ and type(iterQ) == "function" then
+            for pin in iterQ do
+                local id = pin and pin.questID
+                local ring = pin and pin.NormalTexture and pin.NormalTexture.GetAtlas
+                    and pin.NormalTexture:GetAtlas() or nil
+                if learnedQ and type(id) == "number" and type(ring) == "string" and ring ~= "" then
+                    learnedQ[id] = ring
+                end
+            end
+        end
+        local learned = LearnedOffers()
+        local ok, iter = pcall(map.EnumeratePinsByTemplate, map, "QuestOfferPinTemplate")
+        if ok and type(iter) == "function" then
+            for pin in iter do
+                local id = pin and pin.questID
+                local atlas = pin and pin.questIcon
+                if type(atlas) ~= "string" and pin and pin.Texture and pin.Texture.GetAtlas then
+                    atlas = pin.Texture:GetAtlas()
+                end
+                if learned and type(id) == "number" and type(atlas) == "string" and atlas ~= "" then
+                    learned[id] = atlas
                 end
             end
         end
@@ -979,7 +1069,7 @@ local function DrawVignettes(map, zone, host, seen)
             local x, y = XY(Call(api.GetVignettePosition, guid, zone))
             local px, py
             if x and y then px, py = Place(zone, x, y, host) end
-            if px then
+            if px and not Occupied(seen, px, py) then
                 map:AcquirePin(TEMPLATE, "Blizzard", px, py, "atlas:" .. atlas,
                     2.3, nil, tostring(guid), zone, info.name)
                 if aoiLog then aoiLog[#aoiLog + 1] = ("V%s@%.3f,%.3f"):format(tostring(guid), px, py) end
@@ -990,15 +1080,90 @@ local function DrawVignettes(map, zone, host, seen)
     return n
 end
 
+-- The player's own quests on a zone. The client's GetQuestsOnMap answers only for a map it has
+-- loaded (the shown one), so the demoted city's quests are not in it; GetNextWaypointForMap answers
+-- for any map and is what the client itself asks for a quest, so each quest of the log can be
+-- placed on the zone. The ring is the one the client drew for that quest, when it has been seen.
+local function QuestRing(questID)
+    local learned = LearnedQuests()
+    local atlas = learned and learned[questID]
+    if type(atlas) == "string" and atlas ~= "" then return "atlas:" .. atlas end
+    local E = Enum and Enum.QuestClassification
+    local c = Call(C_QuestInfoSystem and C_QuestInfoSystem.GetQuestClassification, questID)
+    if E and c == E.Important then return "atlas:UI-QuestPoiImportant-QuestNumber" end
+    if E and c == E.Campaign then return "atlas:UI-QuestPoiCampaign-QuestNumber" end
+    if E and c == E.Legendary then return "atlas:UI-QuestPoiLegendary-QuestNumber" end
+    if E and c == E.Recurring then return "atlas:UI-QuestPoiRecurring-QuestNumber" end
+    if E and c == E.Meta then return "atlas:UI-QuestPoiWrapper-QuestNumber" end
+    return "atlas:UI-QuestPoi-QuestNumber"
+end
+
+local function QuestRank(atlas)
+    if atlas:find("Important") then return 6 end
+    if atlas:find("Campaign") then return 5 end
+    if atlas:find("Legendary") then return 4 end
+    if atlas:find("Recurring") then return 3 end
+    if atlas:find("Wrapper") then return 2 end
+    return 1
+end
+
+-- Several quests share one quest giver; the client draws one marker per hub (QuestHubPinMixin) and
+-- lists the rest in its tooltip. Drawing every quest put eight rings on the same point, so one pin
+-- per point is drawn, the most telling of them (important over campaign over the rest).
+local function DrawLogQuests(map, zone, host, seen)
+    local api = C_QuestLog
+    if not (api and api.GetNumQuestLogEntries and api.GetInfo and api.GetNextWaypointForMap) then
+        return 0
+    end
+    local best = {}
+    for i = 1, Call(api.GetNumQuestLogEntries) or 0 do
+        local info = Call(api.GetInfo, i)
+        local questID = info and info.questID
+        if type(questID) == "number" then
+            local x, y = Call(api.GetNextWaypointForMap, questID, zone)
+            if type(x) == "number" and type(y) == "number" then
+                local icon = QuestRing(questID)
+                if aoiLog and #aoiLog < 24 then
+                    -- every quest of the log that lands on this zone, with its classification, so a
+                    -- point that picked the wrong marker can be explained
+                    aoiLog[#aoiLog + 1] = ("c%s@%.3f,%.3f:cls%s:%s"):format(tostring(questID), x, y,
+                        tostring(Call(C_QuestInfoSystem and C_QuestInfoSystem.GetQuestClassification, questID)),
+                        icon)
+                end
+                local point = ("%s:%.3f,%.3f"):format(tostring(zone), x, y)
+                local rank = QuestRank(icon)
+                local slot = best[point]
+                if not slot or rank > slot.rank then
+                    best[point] = { rank = rank, id = questID, x = x, y = y, icon = icon,
+                        title = Call(api.GetTitleForQuestID, questID) }
+                end
+            end
+        end
+    end
+    local n = 0
+    for point, pick in pairs(best) do
+        local px, py = Place(zone, pick.x, pick.y, host)
+        if px and not Occupied(seen, px, py) then
+            seen.hubAt[point] = true          -- only a pin really drawn hides an offer there
+            map:AcquirePin(TEMPLATE, "Blizzard", px, py, pick.icon,
+                2.3, nil, "Q" .. pick.id, zone, pick.title)
+            if aoiLog then aoiLog[#aoiLog + 1] = ("Q%s@%.3f,%.3f:%s"):format(
+                tostring(pick.id), px, py, pick.icon) end
+            n = n + 1
+        end
+    end
+    return n
+end
+
 -- Available quests (the client's QuestOfferDataProvider): the yellow "!" of an ordinary one and the
 -- blue "!" of an important one. An offer is not in the quest log, so nothing else lists it; the atlas
 -- is the one the client's map legend uses for that classification (MapLegendFrameData.lua).
+-- Only the two the client does not already put there: an important one (the blue "!") and an
+-- ordinary one (the yellow "!"). The campaign, legendary, meta and daily markers are already drawn
+-- by the game (or MapNotes) and a second copy just sits on top of them, so they are left alone.
 local function OfferIcon(info)
-    if info.isImportant then return "atlas:UI-QuestPoiImportant-QuestBang" end
-    if info.isCampaign then return "atlas:Quest-Campaign-Available" end
-    if info.isLegendary then return "atlas:UI-QuestPoiLegendary-QuestBang" end
-    if info.isMeta then return "atlas:UI-QuestPoiWrapper-QuestBang" end
-    if info.isDaily then return "atlas:UI-QuestPoiRecurring-QuestBang" end
+    if info.isImportant then return "atlas:importantavailablequesticon" end
+    if info.isCampaign or info.isLegendary or info.isMeta or info.isDaily then return nil end
     return "atlas:QuestNormal"
 end
 
@@ -1064,10 +1229,14 @@ local function DrawQuestOffers(map, zone, host, seen)
             if key and not seen.offer[key] and OfferShown(info)
                 and StartsOn(info.startMapID, zone)
                 and type(x) == "number" and type(y) == "number" then
-                local px, py = Place(zone, x, y, host)
-                if px then
+                local learned = LearnedOffers()
+                local icon = learned and learned[questID] and ("atlas:" .. learned[questID])
+                    or OfferIcon(info)
+                local point = ("%s:%.3f,%.3f"):format(tostring(zone), x, y)
+                local px, py
+                if icon and not seen.hubAt[point] then px, py = Place(zone, x, y, host) end
+                if px and not Occupied(seen, px, py) then
                     seen.offer[key] = true
-                    local icon = OfferIcon(info)
                     map:AcquirePin(TEMPLATE, "Blizzard", px, py, icon,
                         2.3, nil, "O" .. questID, zone, info.questName)
                     if aoiLog then
@@ -1083,7 +1252,8 @@ end
 
 -- Every Blizzard world map pin of a zone the client would otherwise not draw on the host map.
 local function DrawBlizzard(map, zone, host, seen)
-    local n = DrawAreaPOIs(map, zone, host)
+    local n = DrawAreaPOIs(map, zone, host, seen)
+    n = n + DrawLogQuests(map, zone, host, seen)
     n = n + DrawQuestOffers(map, zone, host, seen)
     n = n + DrawVignettes(map, zone, host, seen)
     return n
