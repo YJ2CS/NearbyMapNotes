@@ -158,6 +158,7 @@ C_QuestLine = {
             { questID = 7006, x = 0.5, y = 0.4, startMapID = 88, isAccountCompleted = true },
             { questID = 7007, x = 0.4, y = 0.5, startMapID = 88, questName = "Yellow" },
             { questID = 7009, x = 0.3, y = 0.5, startMapID = 88, isCampaign = true },
+            { questID = 7012, x = 0.6, y = 0.3, startMapID = 88, isDaily = true, questName = "Weekly" },
             { questID = 7008, x = 0.3, y = 0.3, startMapID = 85, questName = "Elsewhere" },
         }
     end,
@@ -368,8 +369,8 @@ for _, pin in ipairs(pinned) do
         if pin.coord == 50005000 then mid = pin end
     end
 end
-assert(#pinned == 13, "two neighbours, the city and its Blizzard pins: got " .. #pinned)
-assert(city == 7, "the city's own pins and its Blizzard pins are drawn too: got " .. city)
+assert(#pinned == 14, "two neighbours, the city and its Blizzard pins: got " .. #pinned)
+assert(city == 8, "the city's own pins and its Blizzard pins are drawn too: got " .. city)
 assert(mid and near(mid.x, 0.3) and near(mid.y, 0.3) and mid:IsShown(),
     ("the city's middle placed at %s/%s on the zone"):format(tostring(mid and mid.x), tostring(mid and mid.y)))
 
@@ -407,10 +408,10 @@ _G.RegionIconsDB = { enabled = true, off = {} }
 bestMap = 88
 pinned = {}
 provider:RefreshAllData()
-assert(#pinned == 13, "neighbours, the demoted city and its Blizzard pins drawn here: got " .. #pinned)
+assert(#pinned == 14, "neighbours, the demoted city and its Blizzard pins drawn here: got " .. #pinned)
 local city = 0
 for _, pin in ipairs(pinned) do if pin.uiMapID == 88 then city = city + 1 end end
-assert(city == 7, "the city's pins and its Blizzard pins are among them: got " .. city)
+assert(city == 8, "the city's pins and its Blizzard pins are among them: got " .. city)
 
 -- ---------------------------------------------------------------------------------------------
 -- 6. Region Icons' own switches: off leaves the passes to this addon, its "other addons" off hides it
@@ -420,13 +421,13 @@ _G.RegionIconsDB = { enabled = false, off = {} }
 assert(not ns._RegionIconsActive(), "Region Icons switched off: own passes")
 pinned = {}
 provider:RefreshAllData()
-assert(#pinned == 13, "off: the neighbours, the city and its Blizzard pins drawn here, got " .. #pinned)
+assert(#pinned == 14, "off: the neighbours, the city and its Blizzard pins drawn here, got " .. #pinned)
 
 _G.RegionIconsDB = { enabled = true, worldmap = false, off = {} }
 assert(not ns._RegionIconsActive(), "its world map switched off: own passes")
 pinned = {}
 provider:RefreshAllData()
-assert(#pinned == 13, "world map off: drawn here too, got " .. #pinned)
+assert(#pinned == 14, "world map off: drawn here too, got " .. #pinned)
 
 _G.RegionIconsDB = { enabled = true, addons = false, off = {} }
 pinned = {}
@@ -472,7 +473,7 @@ provider:RefreshAllData()
 local byCoord = {}
 for _, pin in ipairs(pinned) do if pin.coord then byCoord[pin.coord] = pin end end
 assert(byCoord.O7003, "the city's important offer is bridged")
-assert(byCoord.O7003 and byCoord.O7003.texture.atlas == "importantavailablequesticon",
+assert(byCoord.O7003 and byCoord.O7003.texture.atlas == "UI-QuestPoiImportant-QuestBang",
     "an important offer wears the client's blue \"!\": " .. tostring(byCoord.O7003.texture.atlas))
 assert(questLineAsked[88], "the zone's quest lines were asked for")
 assert(byCoord.O7007 and byCoord.O7007.texture.atlas == "QuestNormal",
@@ -491,6 +492,8 @@ assert(learnedPin and learnedPin.texture.atlas == "LearnedBang",
     "a remembered atlas is used as-is: " .. tostring(learnedPin and learnedPin.texture.atlas))
 worldMap.pinTemplates = nil
 NearbyMapNotesDB.offerAtlas = nil
+assert(byCoord.O7012 and byCoord.O7012.texture.atlas == "UI-QuestPoiRecurring-QuestBang",
+    "a weekly offer wears the client's blue \"!\": " .. tostring(byCoord.O7012 and byCoord.O7012.texture.atlas))
 for _, id in ipairs({ "O7004", "O7005", "O7006", "O7008", "O7009" }) do
     assert(not byCoord[id], "an offer the client would not draw is skipped: " .. id)
 end

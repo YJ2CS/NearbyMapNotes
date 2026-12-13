@@ -276,6 +276,18 @@ local function PluginProbe(plugin, map)
     return { yielded = count, has38107699 = has, nodes = keys }
 end
 
+local function AtlasInfo()
+    local api = C_Texture
+    if not (api and api.GetAtlasInfo) then return "no C_Texture" end
+    local out = {}
+    for _, name in ipairs({ "UI-QuestPoiImportant-QuestBang", "importantavailablequesticon",
+        "QuestNormal", "poi-hub", "UI-QuestPoiImportant-QuestNumber" }) do
+        local ok, info = pcall(api.GetAtlasInfo, name)
+        out[#out + 1] = name .. "=" .. (ok and info and "yes" or "no")
+    end
+    return table.concat(out, " ")
+end
+
 local function ProbeOnce()
     local P = { at = type(date) == "function" and date("%H:%M:%S") or "?", build = "b4" }
     NearbyMapNotesDB.probe = P
@@ -1143,6 +1155,9 @@ local function DrawLogQuests(map, zone, host, seen)
     local n = 0
     for point, pick in pairs(best) do
         local px, py = Place(zone, pick.x, pick.y, host)
+        if px and Occupied(seen, px, py) and aoiLog then
+            aoiLog[#aoiLog + 1] = ("xQ%s@%.3f,%.3f:occupied"):format(tostring(pick.id), px, py)
+        end
         if px and not Occupied(seen, px, py) then
             seen.hubAt[point] = true          -- only a pin really drawn hides an offer there
             map:AcquirePin(TEMPLATE, "Blizzard", px, py, pick.icon,
@@ -1162,8 +1177,11 @@ end
 -- ordinary one (the yellow "!"). The campaign, legendary, meta and daily markers are already drawn
 -- by the game (or MapNotes) and a second copy just sits on top of them, so they are left alone.
 local function OfferIcon(info)
-    if info.isImportant then return "atlas:importantavailablequesticon" end
-    if info.isCampaign or info.isLegendary or info.isMeta or info.isDaily then return nil end
+    -- the atlas the client's own map legend gives an important quest (MapLegendFrameData.lua:
+    -- ImportantQuest, TemplateNames QuestPinTemplate/QuestOfferPinTemplate)
+    if info.isImportant then return "atlas:UI-QuestPoiImportant-QuestBang" end
+    if info.isDaily then return "atlas:UI-QuestPoiRecurring-QuestBang" end     -- the weekly one (blue)
+    if info.isCampaign or info.isLegendary or info.isMeta then return nil end
     return "atlas:QuestNormal"
 end
 
@@ -1235,6 +1253,9 @@ local function DrawQuestOffers(map, zone, host, seen)
                 local point = ("%s:%.3f,%.3f"):format(tostring(zone), x, y)
                 local px, py
                 if icon and not seen.hubAt[point] then px, py = Place(zone, x, y, host) end
+                if px and Occupied(seen, px, py) and aoiLog then
+                    aoiLog[#aoiLog + 1] = ("xO%s@%.3f,%.3f:occupied"):format(tostring(questID), px, py)
+                end
                 if px and not Occupied(seen, px, py) then
                     seen.offer[key] = true
                     map:AcquirePin(TEMPLATE, "Blizzard", px, py, icon,
@@ -1385,6 +1406,7 @@ local function NewProvider()
                 mnProfile = tostring(MapNotesProfile() ~= nil) ..
                     " hide=" .. tostring(MapNotesHidden()),
                 aoi = aoiLog and table.concat(aoiLog, " ") ~= "" and table.concat(aoiLog, " ") or nil,
+                atlases = AtlasInfo(),
                 aoiPins = BlizzardPinList(12),
                 sizes = table.concat({ PinSizes(TEMPLATE) or "", PinSizes("HandyNotesWorldMapPinTemplate") or "",
                     PinSizes("AreaPOIPinTemplate") or "" }, " | "),
