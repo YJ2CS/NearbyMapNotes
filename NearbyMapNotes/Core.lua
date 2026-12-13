@@ -29,11 +29,20 @@ local addonName, ns = ...
 -- the same "which zones touch the shown one" rule (its Zones.lua: the continent's zones whose
 -- rectangle touches the shown zone's) and the same placement (through the client's rectangles, or
 -- OpenMap's view on the stitched map). Nothing else here needs Region Icons.
+--
+-- A map put up in place of one of your own is covered as well: OpenMap picks the map underneath from
+-- the view's centre, so standing in a city it can put the city's zone up (#728, Silvermoon 2393
+-- under Eversong 2395). The city's rectangle is only asked for on its parent, which the neighbour
+-- rule never asks, so its pins would be missing; here the player's own map is drawn on the shown
+-- one like a neighbour's. Which map is underneath stays OpenMap's call: nothing here switches it.
 
 local TEMPLATE = "NearbyMapNotesPinTemplate"
 local PREFIX = "|cff55d6beNearbyMapNotes|r"
 
+local handyHooked           -- HandyNotes' own refreshes hooked (once)
+local HookMapButtons        -- defined with the switch watcher, called from each refresh
 local drawn = 0             -- icons the last refresh acquired
+local probeNotes            -- [probe] what one pass acquired, plugin by plugin
 local provider, added, takenOver
 
 local function Print(msg) print(PREFIX .. " " .. tostring(msg)) end
@@ -69,13 +78,6 @@ local function AddonLoaded(name)
     if not api then return false end
     local ok, loaded = pcall(api.IsAddOnLoaded, name)
     return ok and loaded or false
-end
-
--- Region Icons, when it is running: it then runs this provider once per neighbouring zone and moves
--- the pins acquired, so the addon leaves both to it. Without it, both are done here (below).
-local function RegionIconsActive()
-    if _G.RegionIconsDB ~= nil then return true end
-    return AddonLoaded("RegionIcons")
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -143,10 +145,45 @@ local function ZonesOf(continentID)
     return out
 end
 
+-- A map's parent, or nil (cached).
+local parents = {}
+local function ParentOf(mapID)
+    local p = parents[mapID]
+    if p == nil then
+        local info = mapID and MapInfo(mapID)
+        p = info and info.parentMapID or false
+        parents[mapID] = p
+    end
+    return p or nil
+end
+
+-- The player's own map and the maps between it and host (host excluded), outermost first. OpenMap
+-- chooses the map underneath from the view's centre, so standing in a city it can put the city's
+-- zone up instead (#728): the city is not a neighbour of its zone by the rectangle rule, because
+-- the client answers a nested map's rectangle only for its parent.
+local function PlayerMaps(host)
+    local best = Call(C_Map and C_Map.GetBestMapForUnit, "player")
+    if not (best and best ~= host) then return {} end
+    local out, id, steps = {}, best, 0
+    while id and id ~= 0 and id ~= host and steps < 10 do
+        out[#out + 1] = id
+        id = ParentOf(id)
+        steps = steps + 1
+    end
+    if id ~= host then return {} end        -- (not a map under the shown one: nothing to add)
+    for i = 1, math.floor(#out / 2) do      -- outermost first: the deeper map's pins are drawn last
+        out[i], out[#out - i + 1] = out[#out - i + 1], out[i]
+    end
+    return out
+end
+
 -- The zones touching host: { uiMapID, ... }.
 local function Neighbours(host)
     local info = MapInfo(host)
-    if not (info and info.mapType == ZONE) then return {} end
+    if not info then return {} end
+    -- a continent shows all its zones (its own map carries nothing of theirs)
+    if info.mapType == CONTINENT then return ZonesOf(host) end
+    if info.mapType ~= ZONE then return {} end
     local continent = ContinentOf(host)
     if not continent then return {} end
     local l, r, t, b = Rect(host, continent)
@@ -172,15 +209,369 @@ local function Stitched()
     return Call(api.IsStitched) and true or false
 end
 
+-- Region Icons, when it is running: it runs this provider once per neighbouring zone and moves the
+-- pins acquired, so the addon leaves both to it. Without it, both are done here. The test is Region
+-- Icons' own gate for an addon's provider (its Canvas.lua Wanted()): switched on, the stitched or
+-- world-map switch for the map at hand, other addons' icons on, this addon not turned off in it.
+-- Region Icons loaded but off leaves the passes to this addon.
+local function RegionIconsActive()
+    local db = _G.RegionIconsDB
+    if type(db) ~= "table" then return AddonLoaded("RegionIcons") end
+    if db.enabled == false then return false end
+    if Stitched() then
+        if db.openmap == false then return false end
+    elseif db.worldmap == false then
+        return false
+    end
+    if db.addons == false then return false end
+    if db.off and db.off.NearbyMapNotes then return false end
+    return true
+end
+
+-- Region Icons' switch for this addon's icons is off ("other addons' world map icons", or
+-- /regionicons source NearbyMapNotes): its off means nothing of ours is drawn.
+local function RegionIconsHidesUs()
+    local db = _G.RegionIconsDB
+    if type(db) ~= "table" then return false end
+    if db.addons == false then return true end
+    return db.off and db.off.NearbyMapNotes == true or false
+end
+
+-- [probe #728] TEMPORARY: what each world map show asked for and drew, into NearbyMapNotesDB
+-- (SavedVariables, written on /reload or exit). Remove once #728 is settled. SavedVariables load
+-- after this file runs, so everything is written at the first world map refresh, not at load.
+NearbyMapNotesDB = NearbyMapNotesDB or {}
+
+local function Deep(v, depth)
+    local t = type(v)
+    if t ~= "table" then return tostring(v) end
+    if depth <= 0 then return "table" end
+    local out, n = {}, 0
+    for k, val in pairs(v) do
+        n = n + 1
+        if n > 40 then out[#out + 1] = "..." break end
+        out[#out + 1] = tostring(k) .. "=" .. Deep(val, depth - 1)
+    end
+    table.sort(out)
+    return "{" .. table.concat(out, ",") .. "}"
+end
+
+local function PluginProbe(plugin, map)
+    if type(plugin.GetNodes2) ~= "function" then return "no GetNodes2" end
+    local ok, iter, state, first, nodes = pcall(plugin.GetNodes2, plugin, map, false)
+    local count, has = 0, false
+    if ok and type(iter) == "function" then
+        pcall(function()
+            for coord in iter, state, first do
+                count = count + 1
+                if coord == 38107699 then has = true end
+                if count > 800 then break end
+            end
+        end)
+    elseif not ok then
+        return "error: " .. tostring(iter)
+    end
+    local keys = 0
+    if type(nodes) == "table" then for _ in pairs(nodes) do keys = keys + 1 end end
+    return { yielded = count, has38107699 = has, nodes = keys }
+end
+
+local function ProbeOnce()
+    local P = { at = type(date) == "function" and date("%H:%M:%S") or "?", build = "b4" }
+    NearbyMapNotesDB.probe = P
+    local hn0 = HandyNotesAddon()
+    local prof = hn0 and hn0.db and hn0.db.profile
+    P.addons = ("HandyNotes=%s MapNotes=%s RegionIcons=%s OpenMap=%s"):format(
+        tostring(AddonLoaded("HandyNotes")), tostring(AddonLoaded("HandyNotes_MapNotes")),
+        tostring(AddonLoaded("RegionIcons")), tostring(AddonLoaded("OpenMap")))
+    P.hooked = ("UpdateWorldMap=%s UpdateWorldMapPlugin=%s UpdatePluginMap=%s"):format(
+        tostring(hn0 and type(hn0.UpdateWorldMap) == "function"),
+        tostring(hn0 and type(hn0.UpdateWorldMapPlugin) == "function"),
+        tostring(hn0 and type(hn0.UpdatePluginMap) == "function"))
+    do
+        local out = {}
+        for name in pairs((hn0 and hn0.plugins) or {}) do
+            out[#out + 1] = name .. "=" ..
+                tostring(prof and prof.enabledPlugins and prof.enabledPlugins[name] ~= false)
+        end
+        table.sort(out)
+        P.enabled = table.concat(out, " ")
+    end
+    local ri = _G.RegionIconsDB
+    P.regionIcons = type(ri) == "table" and Deep(ri, 2) or "none"
+    P.stitched = Stitched() and true or false
+    local ok, name, points, completed = pcall(GetAchievementInfo, 62104)
+    P.ach62104 = ok and { name = tostring(name), completed = tostring(completed) } or "error"
+    local ok2, done = pcall(C_QuestLog.IsQuestFlaggedCompleted, 93570)
+    P.quest93570 = ok2 and tostring(done) or "error"
+    P.plugins = {}
+    local hn = HandyNotesAddon()
+    if hn then
+        for pluginName, plugin in pairs(hn.plugins or {}) do
+            P.plugins[#P.plugins + 1] = { name = tostring(pluginName),
+                enabled = not (hn.db and hn.db.enabledPlugins and hn.db.enabledPlugins[pluginName] == false),
+                on2393 = PluginProbe(plugin, 2393), on2395 = PluginProbe(plugin, 2395) }
+        end
+    end
+    pcall(function()
+        local api = C_AreaPoiInfo
+        if not api then P.areaPoi = "no api" return end
+        local ids = api.GetAreaPOIForMap(2393)
+        local out = {}
+        for i, id in ipairs(ids or {}) do
+            if i > 12 then break end
+            local info = api.GetAreaPOIInfo(2393, id)
+            local pos = info and info.position
+            local x, y
+            if pos and type(pos.GetXY) == "function" then x, y = pos:GetXY() end
+            out[#out + 1] = ("%s|%s|%s|%s,%s|%s"):format(tostring(id),
+                tostring(info and info.name), tostring(info and info.atlasName),
+                tostring(x), tostring(y), tostring(info and info.textureIndex))
+        end
+        P.areaPoi = ("%d ids: "):format(#(ids or {})) .. table.concat(out, " ; ")
+    end)
+    pcall(function()
+        local seen = {}
+        for key, value in pairs(_G) do
+            if type(key) == "string" and key:find("MapNotes", 1, true) and type(value) == "table" then
+                seen[#seen + 1] = key .. (value.profile and "|profile" or "") ..
+                    (value.char and "|char" or "")
+            end
+        end
+        table.sort(seen)
+        P.mapNotesGlobals = table.concat(seen, " ")
+        local db = _G.HandyNotes_MapNotesRetailDB
+        if db and db.profile then
+            P.mapNotes = "activate=" .. Deep(db.profile.activate, 2) ..
+                " showZone=" .. Deep(db.profile.showContinentQuelThalas, 1)
+        else
+            P.mapNotes = "no db: " .. tostring(db)
+        end
+    end)
+    local ace = LibStub and LibStub("AceAddon-3.0", true)
+    local addon = ace and ace:GetAddon("HandyNotes_Midnight", true)
+    if addon then
+        pcall(function() P.midnightDb = Deep(addon.db, 3) end)
+        pcall(function() P.midnightKeys = Deep(addon, 1) end)
+    end
+end
+local probed = false
+local function Trace(rec)
+    rec.at = type(date) == "function" and date("%H:%M:%S") or "?"
+    local trace = NearbyMapNotesDB.trace or {}
+    NearbyMapNotesDB.trace = trace
+    trace[#trace + 1] = rec
+    while #trace > 240 do table.remove(trace, 1) end
+end
+local function ruleText(list)
+    local out = {}
+    for _, id in ipairs(list or {}) do out[#out + 1] = tostring(id) end
+    return table.concat(out, ",")
+end
+
+-- [probe] pins of one template now on the canvas, by the map they were asked for
+local function EachPin(template, fn)
+    local map = _G.WorldMapFrame
+    local canvas = map and (map.pinPools and map or map.ScrollContainer)
+    if not (canvas and canvas.EnumeratePinsByTemplate) then return end
+    local ok, iter, state, first = pcall(canvas.EnumeratePinsByTemplate, canvas, template)
+    if not ok then return end
+    for pin in iter, state, first do fn(pin) end
+end
+
+local function PinStats(template)
+    local by, total, shown = {}, 0, 0
+    EachPin(template, function(pin)
+        total = total + 1
+        if not (pin.IsShown and not pin:IsShown()) then shown = shown + 1 end
+        local id = pin.uiMapID
+        if not id and pin.GetMapID then id = Call(pin.GetMapID, pin) end
+        id = tostring(id or "?")
+        by[id] = (by[id] or 0) + 1
+    end)
+    local out = {}
+    for k, n in pairs(by) do out[#out + 1] = k .. ":" .. n end
+    table.sort(out)
+    return ("%d[%s] shown=%d hidden=%d"):format(total, table.concat(out, " "), shown, total - shown)
+end
+
+-- [probe] one template's pins for a map: "plugin:coord", sorted (to diff the two views)
+local function PinList(template, mapID, limit)
+    local out = {}
+    EachPin(template, function(pin)
+        if #out >= (limit or 400) then return end
+        local id = pin.uiMapID
+        if not id and pin.GetMapID then id = Call(pin.GetMapID, pin) end
+        if id == mapID then
+            out[#out + 1] = tostring(pin.pluginName or "?") .. ":" .. tostring(pin.coord)
+        end
+    end)
+    table.sort(out)
+    return table.concat(out, " ")
+end
+
+-- [probe] every pin template on the canvas now, with a few samples (icon/questID)
+local function TemplateSamples()
+    local map = _G.WorldMapFrame
+    local canvas = map and (map.pinPools and map or map.ScrollContainer)
+    if not (canvas and canvas.pinPools) then return "no canvas" end
+    local out = {}
+    for template in pairs(canvas.pinPools) do
+        local n, samples = 0, {}
+        EachPin(template, function(pin)
+            n = n + 1
+            if #samples < 5 then
+                local x, y = Call(pin.GetPosition, pin)
+                samples[#samples + 1] = ("%.3f,%.3f:%s:%s"):format(
+                    x or -1, y or -1,
+                    tostring(pin.questID or pin.elementID or pin.areaPoiID or ""),
+                    tostring(pin.icon or pin.texture or pin.atlas or ""))
+            end
+        end)
+        out[#out + 1] = ("%s n=%d %s"):format(tostring(template), n, table.concat(samples, " "))
+    end
+    table.sort(out)
+    return table.concat(out, " | ")
+end
+
+-- [probe] every pin of one template with its scalar fields (who owns the icon, which ID)
+local function PinDetails(template, limit)
+    local out = {}
+    EachPin(template, function(pin)
+        if #out >= (limit or 30) then return end
+        local x, y = Call(pin.GetPosition, pin)
+        local fields, n = {}, 0
+        for k, v in pairs(pin) do
+            local t = type(v)
+            if t == "string" or t == "number" or t == "boolean" then
+                n = n + 1
+                if n > 25 then break end
+                fields[#fields + 1] = tostring(k) .. "=" .. tostring(v)
+            end
+        end
+        table.sort(fields)
+        local title = ""
+        if type(pin.questID) == "number" then
+            title = " title=" .. tostring(Call(C_QuestLog and C_QuestLog.GetTitleForQuestID, pin.questID))
+        end
+        out[#out + 1] = ("(%.3f,%.3f){%s}%s"):format(x or -1, y or -1,
+            table.concat(fields, ","), title)
+    end)
+    return #out > 0 and (template .. ":" .. table.concat(out, " ")) or nil
+end
+
+-- [probe] HandyNotes' own on/off state per plugin, as its options page sets it
+local function EnabledPlugins()
+    local hn = HandyNotesAddon()
+    local db = hn and hn.db and hn.db.profile
+    if not (db and db.enabledPlugins) then return "no db" end
+    local out = {}
+    for name in pairs(hn.plugins or {}) do
+        out[#out + 1] = name .. "=" .. tostring(db.enabledPlugins[name] ~= false)
+    end
+    table.sort(out)
+    return table.concat(out, " ")
+end
+
+-- [probe] the client POIs drawn by us: where, which atlas, shown or not
+local function BlizzardPinList(limit)
+    local out = {}
+    EachPin(TEMPLATE, function(pin)
+        if pin.pluginName ~= "Blizzard" then return end
+        if #out >= (limit or 12) then return end
+        local x, y = Call(pin.GetPosition, pin)
+        local atlas = ""
+        if pin.texture and pin.texture.GetAtlas then atlas = tostring(Call(pin.texture.GetAtlas, pin.texture)) end
+        out[#out + 1] = ("%s@%.3f,%.3f:%s%s"):format(tostring(pin.coord), x or -1, y or -1,
+            atlas, (pin.IsShown and not pin:IsShown()) and "(hidden)" or "")
+    end)
+    return #out > 0 and table.concat(out, " ") or nil
+end
+
+-- [probe] size/scale of a template's pins, to compare ours with HandyNotes' and Blizzard's
+local function PinSizes(template, limit)
+    local out, seen = {}, {}
+    EachPin(template, function(pin)
+        if #out >= (limit or 12) then return end
+        local key = tostring(pin.pluginName or "?") .. "/" .. tostring(pin.uiMapID)
+        if seen[key] then return end
+        seen[key] = true
+        local w = pin.GetWidth and Call(pin.GetWidth, pin) or -1
+        local sc = pin.GetScale and Call(pin.GetScale, pin) or -1
+        out[#out + 1] = ("%s w=%.1f s=%.2f"):format(key, w or -1, sc or -1)
+    end)
+    return #out > 0 and (template .. " " .. table.concat(out, " ")) or nil
+end
+
+-- [probe] where our HandyNotes_Midnight pins are, and whether they are shown (the city's first)
+local function MidnightList(limit)
+    local city, rest = {}, {}
+    EachPin(TEMPLATE, function(pin)
+        if pin.pluginName ~= "HandyNotes_Midnight" then return end
+        local x, y = Call(pin.GetPosition, pin)
+        local hidden = pin.IsShown and not pin:IsShown()
+        local entry = ("%s/%s@%s,%s%s"):format(tostring(pin.coord), tostring(pin.uiMapID),
+            x and ("%.4f"):format(x) or "nil", y and ("%.4f"):format(y) or "nil",
+            hidden and "(hidden)" or "")
+        if pin.uiMapID == 2393 then
+            city[#city + 1] = entry
+        elseif #rest < (limit or 8) then
+            rest[#rest + 1] = entry
+        end
+    end)
+    local out = {}
+    for _, e in ipairs(city) do out[#out + 1] = e end
+    for _, e in ipairs(rest) do out[#out + 1] = e end
+    return #out > 0 and table.concat(out, " ") or nil
+end
+
+-- [probe] every 2 s while the map is open: the canvas as it is now (a new refresh restarts it)
+local pollGen = 0
+local function StartPoll()
+    pollGen = pollGen + 1
+    local gen, left = pollGen, 150
+    local function tick()
+        if gen ~= pollGen or left <= 0 then return end
+        left = left - 1
+        local map = _G.WorldMapFrame
+        local shown = map and map.GetMapID and Call(map.GetMapID, map)
+        local u, v, zoom
+        local api = _G.OpenMapAPI
+        if api and api.GetView then u, v, zoom = Call(api.GetView) end
+        Trace({ tag = "poll", shown = shown, best = Call(C_Map and C_Map.GetBestMapForUnit, "player"),
+            canvas = map and map.ScrollContainer and map.ScrollContainer.mapID or nil,
+            ours = PinStats(TEMPLATE), handy = PinStats("HandyNotesWorldMapPinTemplate"),
+            cityHandy = shown == 2393 and PinList("HandyNotesWorldMapPinTemplate", 2393) or nil,
+            cityOurs = shown == 2395 and PinList(TEMPLATE, 2393) or nil,
+            midnight = MidnightList(12), stitched = Stitched() and true or nil,
+            view = u and ("%.3f,%.3f,%.2f"):format(u, v or 0, zoom or 0) or nil })
+        if C_Timer and C_Timer.After then C_Timer.After(2, tick) end
+    end
+    if C_Timer and C_Timer.After then C_Timer.After(2, tick) end
+end
+
 -- Where a point (0-1) of `source` lands on the map `host` shows, or nil off it.
 local function Place(source, x, y, host)
     if type(x) ~= "number" or type(y) ~= "number" or not (source and host) then return nil end
     if source == host then return x, y end
+    -- the source is drawn on host itself (the city on the zone put up in its place): the client's own
+    -- rectangle. It is asked for on the parent, the only form it answers for a nested map (OpenMap's
+    -- chain reads the same one on the way down, Stitch.lua)
+    if ParentOf(source) == host then
+        local l, r, t, b = Rect(source, host)
+        if l and type(r) == "number" and type(t) == "number" and type(b) == "number" then
+            local px, py = l + x * (r - l), t + y * (b - t)
+            if px and py and px >= -REACH and px <= 1 + REACH and py >= -REACH and py <= 1 + REACH then
+                return px, py
+            end
+            return nil
+        end
+    end
     if Stitched() then
         local u, v = Call(OpenMapAPI.WorldFromMap, source, x, y)
         local px, py
-        if u then px, py = Call(OpenMapAPI.MapFromWorld, host, u, v) end
-        if px then
+        if u and v then px, py = Call(OpenMapAPI.MapFromWorld, host, u, v) end
+        if type(px) == "number" and type(py) == "number" then
             if px >= -REACH and px <= 1 + REACH and py >= -REACH and py <= 1 + REACH then return px, py end
             return nil
         end
@@ -190,7 +581,8 @@ local function Place(source, x, y, host)
         local sl, sr, st, sb = Rect(source, continent)
         local hl, hr, ht, hb
         if host == continent then hl, hr, ht, hb = 0, 1, 0, 1 else hl, hr, ht, hb = Rect(host, continent) end
-        if sl and hl then
+        if sl and hl and type(sr) == "number" and type(st) == "number" and type(sb) == "number"
+            and type(hr) == "number" and type(ht) == "number" and type(hb) == "number" then
             local px = (sl + x * (sr - sl) - hl) / (hr - hl)
             local py = (st + y * (sb - st) - ht) / (hb - ht)
             if px >= 0 and px <= 1 and py >= 0 and py <= 1 then return px, py end
@@ -237,6 +629,10 @@ end
 
 function NearbyMapNotesPinMixin:OnAcquired(pluginName, x, y, iconpath, scale, alpha, coord, uiMapID, mapFile)
     drawn = drawn + 1
+    if probeNotes and pluginName == "HandyNotes_Midnight" then                 -- [probe]
+        probeNotes[#probeNotes + 1] = ("%s@%s,%s"):format(tostring(coord),
+            tostring(x), tostring(y))
+    end
     self.pluginName = pluginName
     self.coord = coord
     self.uiMapID = uiMapID
@@ -245,11 +641,15 @@ function NearbyMapNotesPinMixin:OnAcquired(pluginName, x, y, iconpath, scale, al
     -- is known) has nowhere to go: SetPosition takes two numbers. It is kept - HandyNotes goes on
     -- calling into every pin it was handed - and stays hidden. StandMap's `place` tests the same two
     -- types before it moves a point.
-    if type(x) == "number" and type(y) == "number" then
+    local positioned = type(x) == "number" and type(y) == "number"
+    if positioned then
         self:SetPosition(x, y)
     else
         self:Hide()
     end
+    -- a pin from the pool may still be hidden (it was for a point off the map when it was last
+    -- acquired): acquired again is shown again, or it stays invisible for good
+    if positioned and self.Show then self:Show() end
 
     local profile = HandyNotesProfile()
     local iconScale = (profile and profile.icon_scale) or 1
@@ -261,6 +661,15 @@ function NearbyMapNotesPinMixin:OnAcquired(pluginName, x, y, iconpath, scale, al
 
     local t = self.texture
     if not (t and iconpath ~= nil) then return end
+    if type(iconpath) == "string" and iconpath:sub(1, 6) == "atlas:" then
+        -- a Blizzard area POI: the client names its icon by atlas, not by texture path
+        t:SetTexCoord(0, 1, 0, 1)
+        t:SetVertexColor(1, 1, 1, 1)
+        -- useAtlasSize=false: the texture follows the pin's 12 * icon_scale size, as HandyNotes' own
+        -- pins do; true lets the atlas' own size win and the icon comes out larger than the rest
+        if t.SetAtlas then pcall(t.SetAtlas, t, iconpath:sub(7), false) else t:SetTexture(nil) end
+        return
+    end
     if type(iconpath) == "table" then
         if iconpath.tCoordLeft then
             t:SetTexCoord(iconpath.tCoordLeft, iconpath.tCoordRight, iconpath.tCoordTop, iconpath.tCoordBottom)
@@ -286,10 +695,23 @@ end
 function NearbyMapNotesPinMixin:SetPassThroughButtons() end
 
 function NearbyMapNotesPinMixin:OnMouseEnter()
+    if not PluginOf(self) then
+        -- one of the client's own POIs: nothing hands over a tooltip, so show its name here
+        if GameTooltip and self.mapFile then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(tostring(self.mapFile))
+            GameTooltip:Show()
+        end
+        return
+    end
     Tell(self, "OnEnter", self.mapFile or self.uiMapID, self.coord)
 end
 
 function NearbyMapNotesPinMixin:OnMouseLeave()
+    if not PluginOf(self) then
+        if GameTooltip then GameTooltip:Hide() end
+        return
+    end
     Tell(self, "OnLeave", self.mapFile or self.uiMapID, self.coord)
 end
 
@@ -335,20 +757,164 @@ local function StandMap(real, mapID, place)
     end })
 end
 
+-- MapNotes' own "hide all icons" switch (the world map button in its corner, middle/right click).
+-- It hides MapNotes' layer without telling HandyNotes, so the pins here have to honour it too.
+-- MapNotes keeps its settings in a plain AceDB global ("HandyNotes_MapNotesRetailDB", the addon is
+-- not an AceAddon); its map button switches profile.activate.HideMapNote on and off
+local mapNotesDb
+local function MapNotesDb()
+    if mapNotesDb ~= nil then return mapNotesDb or nil end
+    for key, value in pairs(_G) do
+        if type(key) == "string" and key:match("^HandyNotes_MapNotes.*DB$")
+            and type(value) == "table" and value.profile then
+            mapNotesDb = value
+            return value
+        end
+    end
+    mapNotesDb = false
+    return nil
+end
+local function MapNotesProfile()
+    local db = MapNotesDb()
+    if not db then return nil end
+    if type(db.profile) == "table" then return db.profile end
+    local profiles = db.profiles
+    if type(profiles) ~= "table" then return nil end
+    -- the saved table has no "profile": AceDB keeps the active profile's name per character
+    local name = type(db.profile) == "string" and db.profile or nil
+    if not name and type(db.profileKeys) == "table" then
+        local char = UnitName and UnitName("player") and UnitName("player") .. " - " .. GetRealmName()
+        name = char and db.profileKeys[char]
+    end
+    return profiles[name or "Default"] or profiles["Default"]
+end
+local function MapNotesHidden()
+    local p = MapNotesProfile()
+    local act = p and p.activate
+    return act and act.HideMapNote == true
+end
+
+-- Our own switch, for when MapNotes' corner button cannot tell us (it changes state it does not
+-- save): /nmn mapnotes toggles the MapNotes pins on the nearby zones.
+local function MapNotesOff()
+    return NearbyMapNotesDB and NearbyMapNotesDB.mapNotesOff == true
+end
+
+-- Whether MapNotes draws anything on the map `host`: its map button switches differ by what is on
+-- screen -- a zone toggles "showZone<Continent>", a continent "showContinent<Name>", and the city
+-- (its "dungeon map" list includes 2393) "activate.DungeonMap". Hiding it on the shown map must hide
+-- its pins that are bridged from other maps too (the city's icons on Eversong).
+local MN_ZONE_KEYS = {
+    [12] = "Kalimdor", [13] = "EasternKingdom", [101] = "Outland", [113] = "Northrend",
+    [424] = "Pandaria", [572] = "Draenor", [619] = "BrokenIsles", [905] = "BrokenIsles",
+    [875] = "Zandalar", [876] = "KulTiras", [1550] = "Shadowlands", [1978] = "DragonIsles",
+    [2274] = "KhazAlgar", [2537] = "QuelThalas",
+}
+local MN_QUELTHALAS_ZONES = {
+    [2395] = true, [2437] = true, [2424] = true, [2405] = true, [2444] = true, [2413] = true,
+    [2536] = true, [2576] = true, [2512] = true, [2509] = true, [2599] = true, [2600] = true,
+}
+local function MapNotesShownFor(host, zone)
+    local p = MapNotesProfile()
+    if not p then return true end
+    local act = p.activate
+    if act and act.HideMapNote then return false end
+    local info = MapInfo(host)
+    if not info then return true end
+    if host == 2393 or info.mapType == 4 or info.mapType == 5 then
+        -- its "Dungeon Map" group: the city map itself is in it (2393)
+        return not (act and act.DungeonMap == false)
+    end
+    if info.mapType == 3 then
+        local name = MN_QUELTHALAS_ZONES[host] and "QuelThalas" or nil
+        if not name then
+            local cont = ContinentOfMap(host)
+            name = cont and MN_ZONE_KEYS[cont] or nil
+        end
+        if act and act.ZoneMap == false then return false end
+        if name and p["showZone" .. name] == false then return false end
+        return true
+    end
+    if info.mapType == 2 then
+        local name = MN_ZONE_KEYS[host]
+        if act and act.Continent == false then return false end
+        if name and p["showContinent" .. name] == false then return false end
+        return true
+    end
+    if info.mapType == 0 and act and act.CosmosMap == false then return false end
+    if info.mapType == 1 and act and act.Azeroth == false then return false end
+    return true
+end
+
+-- The client's own area points of interest (portals, vaults, NPCs like a Lorewalker apprentice):
+-- Blizzard draws them for the map underneath only, so a city demoted to its zone loses them.
+local aoiLog                                                                      -- [probe]
+local function DrawAreaPOIs(map, zone, host)
+    local api = C_AreaPoiInfo
+    if not (api and api.GetAreaPOIForMap and api.GetAreaPOIInfo) then return 0 end
+    local ids = Call(api.GetAreaPOIForMap, zone)
+    if type(ids) ~= "table" then return 0 end
+    local n = 0
+    for _, poiID in ipairs(ids) do
+        local info = Call(api.GetAreaPOIInfo, zone, poiID)
+        local pos = info and info.position
+        local x, y
+        if pos and type(pos.GetXY) == "function" then x, y = Call(pos.GetXY, pos) end
+        if type(x) ~= "number" then x, y = pos and pos.x or (pos and pos[1]), pos and pos.y or (pos and pos[2]) end
+        local atlas = info and info.atlasName
+        local icon = (type(atlas) == "string" and atlas ~= "") and ("atlas:" .. atlas) or nil
+        if not icon and info then
+            local fileID = tonumber(info.textureIndex)  -- a POI with a fileID instead of an atlas
+            if fileID then icon = fileID end
+        end
+        local px, py
+        if x and y and icon then px, py = Place(zone, x, y, host) end   -- (and: only one value!)
+        if px then
+            -- HandyNotes' own nodes come with a node scale; a Blizzard POI has none. At 2.3 the pin
+            -- is 12 * 2.3 ≈ 28 px, the size the client's own AreaPOIPinTemplate uses (measured 25-32
+            -- across zooms), a little larger than HandyNotes' 18 px nodes - as the client draws them
+            map:AcquirePin(TEMPLATE, "Blizzard", px, py, icon,
+                2.3, nil, tostring(poiID), zone, info.name)
+            if aoiLog then aoiLog[#aoiLog + 1] = ("%s@%.3f,%.3f:%s/%s"):format(
+                tostring(poiID), px, py, tostring(atlas), tostring(info and info.textureIndex)) end -- [probe]
+            n = n + 1
+        end
+    end
+    return n
+end
+
 local function Pass(mapID, realMap, host, place)
     local hn = HandyNotesProvider()
-    if not hn then return end
+    if not hn then return nil end
     local map = StandMap(realMap, mapID, place)
     local view = setmetatable({ GetMap = function() return map end }, { __index = hn })
     local toldPlugin = false
+    local before = drawn                                                                 -- [probe]
+    local counts, errors = {}, {}                                                       -- [probe]
+    probeNotes = {}                                                                     -- [probe]
+    local mapNotesHidden = not MapNotesShownFor(host or mapID, mapID) or MapNotesOff()
     for pluginName in pairs(HandyNotesAddon().plugins or {}) do
+        if pluginName == "MapNotes" and mapNotesHidden then
+            -- its own map button switched the layer off; HandyNotes does not know about that switch
+        else
+        local got = drawn                                                               -- [probe]
         local ok, err = pcall(hn.RefreshPlugin, view, pluginName)
-        if not ok and not toldPlugin then
-            -- HandyNotes guards each plugin this way too; a plugin's error isn't ours to raise
-            toldPlugin = true
-            Print("a HandyNotes plugin errored while drawing a nearby zone (that plugin is skipped): " .. tostring(err))
+        if drawn > got then counts[#counts + 1] = pluginName .. ":" .. (drawn - got) end -- [probe]
+        if not ok then
+            errors[#errors + 1] = pluginName .. ":" .. tostring(err)                    -- [probe]
+            if not toldPlugin then
+                -- HandyNotes guards each plugin this way too; a plugin's error isn't ours to raise
+                toldPlugin = true
+                Print("a HandyNotes plugin errored while drawing a nearby zone (that plugin is skipped): " .. tostring(err))
+            end
+        end
         end
     end
+    local midnight = table.concat(probeNotes, " ")                                  -- [probe]
+    probeNotes = nil                                                                -- [probe]
+    return { total = drawn - before, plugins = table.concat(counts, " "),           -- [probe]
+        midnight = midnight ~= "" and midnight or nil,                              -- [probe]
+        errors = #errors > 0 and table.concat(errors, " | ") or nil }               -- [probe]
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -370,6 +936,8 @@ local function NewProvider()
     -- earlier neighbours' stay. Without Region Icons the shown-map call does that loop here, and
     -- the pins are moved onto the shown map before they are acquired.
     function p:RefreshAllData()
+        if not probed then probed = true pcall(ProbeOnce) end                  -- [probe]
+        HookMapButtons()
         local map = self:GetMap()
         if not map then return end
         local mapID = map:GetMapID()          -- always asked: Region Icons drops a provider that never is
@@ -380,21 +948,106 @@ local function NewProvider()
         if not shown then return end
 
         if mapID ~= shown then
-            -- Region Icons' pass for one neighbouring zone: it moves the pins it acquires itself
-            Pass(mapID, map)
+            -- Only Region Icons asks a provider for another zone. Its pass is not used for our pins:
+            -- it moves them with Region Icons' own placement, which drops a city nested in the shown
+            -- zone (Zones.Place has no parent-rectangle step) and gives the pins back. The zones are
+            -- drawn on the shown map below instead, through ours.
             return
         end
 
         -- the shown map: HandyNotes draws those pins itself; a new set starts here (passes add to it)
         drawn = 0
         local shownInfo = MapInfo(shown)
-        if shownInfo and shownInfo.mapType == CONTINENT then return end
         if not HandyNotesProvider() then return end
-        if RegionIconsActive() then return end      -- it runs this provider once per neighbour
-
-        for _, zone in ipairs(Neighbours(shown)) do
-            Pass(zone, map, shown, function(x, y) return Place(zone, x, y, shown) end)
+        if RegionIconsHidesUs() then
+            Trace({ tag = "hidden", shown = shown, map = mapID })       -- [probe]
+            return                                                      -- its switch for our icons is off
         end
+
+        -- The zones drawn on it: its neighbours, and the player's own map when the map underneath is
+        -- not it but one of its ancestors (OpenMap put the zone up in place of the city in view).
+        local zones = Neighbours(shown)
+        local own = {}
+        if shownInfo and shownInfo.mapType == ZONE then
+            local listed = {}
+            for _, zone in ipairs(zones) do listed[zone] = true end
+            for _, zone in ipairs(PlayerMaps(shown)) do
+                if not listed[zone] then own[#own + 1] = zone end
+            end
+        end
+        -- the client's own POIs of the player's map (Blizzard: portals, vaults, NPCs): it draws them
+        -- only for the map underneath, so they are drawn here like the zones' pins
+        local aois, aoiErr = 0, nil                                              -- [probe]
+        aoiLog = {}                                                                 -- [probe]
+        for _, zone in ipairs(PlayerMaps(shown)) do
+            local ok, n = pcall(DrawAreaPOIs, map, zone, shown)
+            if ok then aois = aois + n else aoiErr = tostring(n) end
+        end
+
+        local fails, drawnBy = {}, {}                                          -- [probe]
+        local function Draw(zone)
+            local ok, stats = pcall(Pass, zone, map, shown,
+                function(x, y) return Place(zone, x, y, shown) end)
+            if not ok then
+                fails[#fails + 1] = zone .. ":" .. tostring(stats)
+            elseif stats and stats.plugins and stats.plugins ~= "" then
+                drawnBy[#drawnBy + 1] = ("%d:%s"):format(zone, stats.plugins)
+            end
+        end
+
+        -- [probe]
+        local function Record(tag, active)
+            Trace({ tag = tag, shown = shown, map = mapID, active = active and true or false,
+                best = Call(C_Map and C_Map.GetBestMapForUnit, "player"),
+                zones = ruleText(zones), own = ruleText(own), drawn = drawn, aois = aois, aoiErr = aoiErr,
+                plugins = #drawnBy > 0 and table.concat(drawnBy, " | ") or nil,
+                enabled = EnabledPlugins(),
+                mnAddon = tostring(AddonLoaded("HandyNotes_MapNotes")),
+                hide = tostring(MapNotesHidden()),
+                mnProfile = tostring(MapNotesProfile() ~= nil) ..
+                    " hide=" .. tostring(MapNotesHidden()),
+                aoi = aoiLog and table.concat(aoiLog, " ") ~= "" and table.concat(aoiLog, " ") or nil,
+                aoiPins = BlizzardPinList(12),
+                sizes = table.concat({ PinSizes(TEMPLATE) or "", PinSizes("HandyNotesWorldMapPinTemplate") or "",
+                    PinSizes("AreaPOIPinTemplate") or "" }, " | "),
+                fails = #fails > 0 and table.concat(fails, " | ") or nil,
+                ours = PinStats(TEMPLATE), handy = PinStats("HandyNotesWorldMapPinTemplate"),
+                cityHandy = shown == 2393 and PinList("HandyNotesWorldMapPinTemplate", 2393) or nil,
+                cityOurs = shown == 2395 and PinList(TEMPLATE, 2393) or nil })
+            -- [probe] once Region Icons' passes are done: what the canvas holds, and where the city's
+            -- HandyNotes_Midnight pins ended up
+            if C_Timer and C_Timer.After then
+                local at = shown
+                C_Timer.After(0.6, function()
+                    Trace({ tag = "after", shown = at, ours = PinStats(TEMPLATE),
+                        handy = PinStats("HandyNotesWorldMapPinTemplate"),
+                        templates = at == 2393 and TemplateSamples() or nil,
+                        pois = at == 2393 and table.concat({
+                            PinDetails("AreaPOIPinTemplate", 30) or "",
+                            PinDetails("QuestPinTemplate", 10) or "",
+                            PinDetails("QuestOfferPinTemplate", 15) or "",
+                            PinDetails("QuestHubPinTemplate", 5) or "",
+                            PinDetails("VignettePinTemplate", 5) or "",
+                        }, " || ") or nil,
+                        cityHandy = at == 2393 and PinList("HandyNotesWorldMapPinTemplate", 2393) or nil,
+                        cityOurs = at == 2395 and PinList(TEMPLATE, 2393) or nil,
+                        midnight = MidnightList(12) })
+                end)
+            end
+            StartPoll()                                                          -- [probe]
+        end
+
+        if RegionIconsActive() then
+            -- Region Icons runs this provider for each neighbour too, and that pass is ignored above:
+            -- every zone is drawn here (its move would drop a city nested in the shown zone)
+            for _, zone in ipairs(zones) do Draw(zone) end
+            for _, zone in ipairs(own) do Draw(zone) end
+            Record("all", true)
+            return
+        end
+        for _, zone in ipairs(zones) do Draw(zone) end
+        for _, zone in ipairs(own) do Draw(zone) end
+        Record("all", false)
     end
 
     return p
@@ -449,6 +1102,64 @@ local function TakeOver()
     takenOver = true
 end
 
+-- [switches] MapNotes' own hide button and HandyNotes' plugin toggles change without a world map
+-- refresh: watch them while the map is open and redraw when one changes
+local watchedSwitches, switchSig
+local function SwitchSignature()
+    local hn = HandyNotesAddon()
+    local prof = hn and hn.db and hn.db.profile
+    local out = {}
+    local p = MapNotesProfile()
+    if p then
+        for key, value in pairs(p) do
+            if type(value) == "boolean" and (key:find("^show") or key == "activate") then
+                out[#out + 1] = key .. tostring(value)
+            end
+        end
+        if type(p.activate) == "table" then
+            for key, value in pairs(p.activate) do
+                if type(value) == "boolean" then out[#out + 1] = "activate." .. key .. tostring(value) end
+            end
+        end
+    end
+    if prof and prof.enabledPlugins then
+        for name in pairs(hn.plugins or {}) do
+            out[#out + 1] = name .. (prof.enabledPlugins[name] ~= false and "1" or "0")
+        end
+    end
+    table.sort(out)
+    return table.concat(out, ",")
+end
+-- MapNotes' corner button (Krowi_WorldMapButtons*) writes its switches and never asks HandyNotes to
+-- refresh: hook each button's OnClick (added after its own handler) so those clicks redraw ours too
+local hookedButtons = {}
+HookMapButtons = function()
+    for i = 1, 20 do
+        local button = _G["Krowi_WorldMapButtons" .. i]
+        if button and button.HookScript and not hookedButtons[i] then
+            hookedButtons[i] = true
+            button:HookScript("OnClick", function(_, mouseButton)
+                Trace({ tag = "hook", what = "button" .. i .. ":" .. tostring(mouseButton) })
+                C_Timer.After(0, function() if provider then provider:RefreshAllData() end end)
+            end)
+        end
+    end
+end
+
+local function WatchSwitches()
+    if watchedSwitches then return end
+    watchedSwitches = true
+    local function tick()
+        if WorldMapFrame and WorldMapFrame.IsShown and WorldMapFrame:IsShown() then
+            local sig = SwitchSignature()
+            if switchSig and sig ~= switchSig and provider then provider:RefreshAllData() end
+            switchSig = sig
+        end
+        C_Timer.After(1, tick)
+    end
+    C_Timer.After(1, tick)
+end
+
 -- Adds the provider to the world map, once it and the client's pin mixins are there (the client's
 -- map addon may load after us). Region Icons picks it up either way: at its start, or through its
 -- hook of WorldMapFrame:AddDataProvider.
@@ -465,6 +1176,26 @@ function ns.Install()
     provider = provider or NewProvider()
     WorldMapFrame:AddDataProvider(provider)
     added = true
+    WatchSwitches()
+    -- HandyNotes refreshes only its own provider when a plugin is switched on or off; the pins on
+    -- the nearby zones are ours, so they must be redrawn then too (a switched-off plugin's icons
+    -- must go with the rest, not stay until the map is reopened)
+    local hn = HandyNotesAddon()
+    if hn and not handyHooked then
+        handyHooked = true
+        local function redraw(what)
+            Trace({ tag = "hook", what = what })                              -- [probe]
+            -- ours only: a full WorldMapFrame refresh re-runs every provider, and some of them leak
+            -- pins (a furniture-seller icon that grows with every toggle)
+            C_Timer.After(0, function() if provider then provider:RefreshAllData() end end)
+        end
+        for _, name in ipairs({ "UpdateWorldMap", "UpdateWorldMapPlugin", "UpdatePluginMap" }) do
+            if type(hn[name]) == "function" then
+                hooksecurefunc(hn, name, function() redraw(name) end)
+            end
+        end
+    end
+    HookMapButtons()
     return true
 end
 
@@ -483,13 +1214,25 @@ end)
 
 SLASH_NEARBYMAPNOTES1 = "/nearbymapnotes"
 SLASH_NEARBYMAPNOTES2 = "/nmn"
-SlashCmdList["NEARBYMAPNOTES"] = function()
+SlashCmdList["NEARBYMAPNOTES"] = function(msg)
+    msg = (msg or ""):lower()
+    if msg:match("mapnotes") then
+        NearbyMapNotesDB.mapNotesOff = not (NearbyMapNotesDB and NearbyMapNotesDB.mapNotesOff)
+        if provider then provider:RefreshAllData() end
+        Print("MapNotes pins on nearby zones: " .. (NearbyMapNotesDB.mapNotesOff and "off" or "on"))
+        return
+    end
+    if msg:match("redraw") then
+        if WorldMapFrame and WorldMapFrame.RefreshAllData then WorldMapFrame:RefreshAllData() end
+        Print("redrawn.")
+        return
+    end
     local hn = HandyNotesAddon()
     local plugins = 0
     for _ in pairs((hn and hn.plugins) or {}) do plugins = plugins + 1 end
     Print(("HandyNotes: %s, %d plugins, provider: %s, %s, %d icons for nearby zones last time.")
         :format(hn and "loaded" or "missing", plugins, added and "added" or "not added yet",
-            RegionIconsActive() and "neighbour passes by Region Icons" or "own neighbour passes", drawn))
+            "zones drawn here", drawn))
 end
 
 -- for the tests

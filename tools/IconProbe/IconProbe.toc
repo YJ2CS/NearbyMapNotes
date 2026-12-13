@@ -1,0 +1,8 @@
+## Interface: 16001, 120100, 120105, 120107
+## Title: IconProbe
+## Notes: read-only world map pin diagnostics for NearbyMapNotes (issue #728). /iconprobe writes a capture; /reload saves it.
+## Author: YJ2CS
+## Version: 0.1
+## SavedVariables: IconProbeDB
+
+IconProbe.lua

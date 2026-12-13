@@ -80,12 +80,14 @@ function worldMap:RemoveAllPinsByTemplate(template)
 end
 _G.WorldMapFrame = worldMap
 
--- 84 Stormwind (city, on 13), 37 Elwynn, 36 Westfall touch it; 85 Redridge does not
+-- 84 Stormwind (city, on 13), 37 Elwynn, 36 Westfall touch it; 85 Redridge does not.
+-- 88 a city nested in 37 (the Silvermoon/Eversong case): its rectangle is only known on its parent
 local maps = {
     [84] = { name = "Stormwind", mapType = 3, parentMapID = 13 },
     [37] = { name = "Elwynn Forest", mapType = 3, parentMapID = 13 },
     [36] = { name = "Westfall", mapType = 3, parentMapID = 13 },
     [85] = { name = "Redridge", mapType = 3, parentMapID = 13 },
+    [88] = { name = "Nested City", mapType = 3, parentMapID = 37 },
     [13] = { name = "Eastern Kingdoms", mapType = 2, parentMapID = 0 },
     [999] = { name = "Dungeon", mapType = 4, parentMapID = 0 },
 }
@@ -95,16 +97,36 @@ local rects = {
     [36] = { 0.46, 0.60, 0.40, 0.46 },     -- touches 84 along its right edge
     [85] = { 0.80, 0.90, 0.80, 0.90 },     -- nowhere near it
 }
+-- (a nested map's rectangle, as the client answers it: on its parent only)
+local nestedRects = { [88] = { 0.20, 0.40, 0.20, 0.40 } }
 local zoneList = { { mapID = 84, mapType = 3 }, { mapID = 37, mapType = 3 },
-                   { mapID = 36, mapType = 3 }, { mapID = 85, mapType = 3 } }
+                   { mapID = 36, mapType = 3 }, { mapID = 85, mapType = 3 },
+                   { mapID = 88, mapType = 3 } }
+
+local bestMap                       -- C_Map.GetBestMapForUnit: nil unless a scenario sets it
+
+-- the client's own area POIs of a map (Blizzard draws them for the shown map only)
+C_AreaPoiInfo = {
+    GetAreaPOIForMap = function(id) return id == 88 and { 501 } or {} end,
+    GetAreaPOIInfo = function(_, id)
+        if id ~= 501 then return nil end
+        return { atlasName = "LorewalkingTest", name = "Lorewalker Apprentice",
+            position = { GetXY = function() return 0.5, 0.5 end } }
+    end,
+}
 
 C_Map = {
+    GetBestMapForUnit = function() return bestMap end,
     GetMapInfo = function(id) return maps[id] end,
     GetMapChildrenInfo = function(continent, kind)
         if continent ~= 13 or kind ~= 3 then return {} end
         return zoneList
     end,
     GetMapRectOnMap = function(id, onMap)
+        if id == 88 and onMap == 37 then
+            local r = nestedRects[id]
+            return r[1], r[2], r[3], r[4]
+        end
         if onMap ~= 13 then return nil end
         local r = rects[id]
         if not r then return nil end
@@ -197,10 +219,11 @@ pinned = {}
 provider:RefreshAllData()
 assert(#pinned == 0, "a dungeon has no neighbours")
 
--- a continent: nothing (its zone icons stay HandyNotes')
+-- a continent: every zone on it (its own map carries nothing of theirs)
 worldMap.mapID = 13
+pinned = {}
 provider:RefreshAllData()
-assert(#pinned == 0, "a continent draws no neighbour pins")
+assert(#pinned == 15, "a continent draws its zones' pins: got " .. #pinned)
 
 -- ---------------------------------------------------------------------------------------------
 -- 2. Region Icons running: it runs the provider per neighbour, and moves the pins itself
@@ -215,9 +238,10 @@ ns.Install()                                   -- re-runs TakeOver with Region I
 assert(_G.RegionIconsDB.off.HandyNotes == true, "HandyNotes' own pass turned off for Region Icons")
 
 provider:RefreshAllData()
-assert(#pinned == 0, "with Region Icons the shown-map call draws nothing")
+assert(#pinned == 6, "with Region Icons the shown-map call draws the neighbours itself: got " .. #pinned)
 
--- Region Icons' stand-in: GetMapID answers the neighbour, AcquirePin lands on the real map
+-- Region Icons' stand-in: GetMapID answers the neighbour, AcquirePin lands on the real map.
+-- Its pass draws nothing of ours: Region Icons' own move drops a city nested in the shown zone.
 local standIn = {
     GetMapID = function() return 37 end,
     AcquirePin = function(_, _, ...) return worldMap:AcquirePin("NearbyMapNotesPinTemplate", ...) end,
@@ -225,8 +249,8 @@ local standIn = {
 }
 provider.map = standIn
 provider:RefreshAllData()
-assert(#pinned == 3, "one neighbour pass, three pins: got " .. #pinned)
-assert(near(pinned[1].x, 0.5) and near(pinned[1].y, 0.5), "Region Icons moves them: raw zone coordinates passed on")
+assert(#pinned == 6, "Region Icons' pass adds nothing: got " .. #pinned)
+provider.map = worldMap
 
 -- ---------------------------------------------------------------------------------------------
 -- 3. placement on OpenMap's stitched map: past the shown map's 0-1 is kept
@@ -257,14 +281,117 @@ assert(#n == 2 and n[1] == 36 and n[2] == 37, "neighbours of 84: 36 and 37, got 
 assert(#ns2._Neighbours(999) == 0, "a dungeon has no neighbours")
 
 -- ---------------------------------------------------------------------------------------------
+-- 4. OpenMap's demotion (#728): the player's city under the zone that was put up instead
+-- ---------------------------------------------------------------------------------------------
+
+_G.OpenMapAPI = nil                     -- Blizzard's rectangles: the parent's is the one asked
+loadedAddons.RegionIcons = nil
+_G.RegionIconsDB = nil
+provider.map = worldMap                 -- (left as Region Icons' stand-in by the test above)
+worldMap.mapID = 37
+bestMap = 88                            -- standing in the city nested in the shown zone
+pinned = {}
+provider:RefreshAllData()
+
+local city = 0
+local mid
+for _, pin in ipairs(pinned) do
+    if pin.uiMapID == 88 then
+        city = city + 1
+        if pin.coord == 50000500 then mid = pin end
+    end
+end
+assert(#pinned == 10, "two neighbours, the city and its area POI: got " .. #pinned)
+assert(city == 4, "the city's own pins and its area POI are drawn too: got " .. city)
+assert(mid and near(mid.x, 0.3) and near(mid.y, 0.3) and mid:IsShown(),
+    ("the city's middle placed at %s/%s on the zone"):format(tostring(mid and mid.x), tostring(mid and mid.y)))
+
+-- the client's own POI of the city, at its place on the zone (an `and` chain would drop the second
+-- return value of Place: check both numbers)
+local poi
+for _, pin in ipairs(pinned) do if pin.pluginName == "Blizzard" then poi = pin end end
+assert(poi and near(poi.x, 0.3) and near(poi.y, 0.3),
+    ("the area POI placed at %s/%s"):format(tostring(poi and poi.x), tostring(poi and poi.y)))
+
+-- the rectangle rule alone never reaches it (its rectangle is only answered on its parent)
+local reached = false
+for _, z in ipairs(ns2._Neighbours(37)) do if z == 88 then reached = true end end
+assert(not reached, "the neighbour rule alone misses the nested city")
+
+-- the map underneath the player: nothing extra, HandyNotes draws it
+worldMap.mapID = 88
+pinned = {}
+provider:RefreshAllData()
+assert(#pinned == 0, "shown = the player's map: nothing extra")
+
+-- a best map that is not under the shown one: nothing extra either
+worldMap.mapID = 37
+bestMap = 85
+pinned = {}
+provider:RefreshAllData()
+assert(#pinned == 6, "the player elsewhere: only the shown map's neighbours, got " .. #pinned)
+
+-- ---------------------------------------------------------------------------------------------
+-- 5. the same with Region Icons running: the zones are drawn here, its passes add nothing
+-- ---------------------------------------------------------------------------------------------
+
+loadedAddons.RegionIcons = true
+_G.RegionIconsDB = { enabled = true, off = {} }
+bestMap = 88
+pinned = {}
+provider:RefreshAllData()
+assert(#pinned == 10, "neighbours, the demoted city and its area POI drawn here: got " .. #pinned)
+local city = 0
+for _, pin in ipairs(pinned) do if pin.uiMapID == 88 then city = city + 1 end end
+assert(city == 4, "the city's pins and its area POI are among them: got " .. city)
+
+-- ---------------------------------------------------------------------------------------------
+-- 6. Region Icons' own switches: off leaves the passes to this addon, its "other addons" off hides it
+-- ---------------------------------------------------------------------------------------------
+
+_G.RegionIconsDB = { enabled = false, off = {} }
+assert(not ns._RegionIconsActive(), "Region Icons switched off: own passes")
+pinned = {}
+provider:RefreshAllData()
+assert(#pinned == 10, "off: the neighbours, the city and its POI drawn here, got " .. #pinned)
+
+_G.RegionIconsDB = { enabled = true, worldmap = false, off = {} }
+assert(not ns._RegionIconsActive(), "its world map switched off: own passes")
+pinned = {}
+provider:RefreshAllData()
+assert(#pinned == 10, "world map off: drawn here too, got " .. #pinned)
+
+_G.RegionIconsDB = { enabled = true, addons = false, off = {} }
+pinned = {}
+provider:RefreshAllData()
+assert(#pinned == 0, "other addons' icons off: nothing of ours, got " .. #pinned)
+
+_G.RegionIconsDB = { enabled = true, off = { NearbyMapNotes = true } }
+pinned = {}
+provider:RefreshAllData()
+assert(#pinned == 0, "this addon turned off in Region Icons: nothing, got " .. #pinned)
+
+-- ---------------------------------------------------------------------------------------------
+-- 7. a continent shown: every zone on it is drawn (its own map carries nothing of theirs)
+-- ---------------------------------------------------------------------------------------------
+
+loadedAddons.RegionIcons = nil
+_G.RegionIconsDB = nil
+worldMap.mapID = 13
+bestMap = nil
+pinned = {}
+provider:RefreshAllData()
+assert(#pinned == 15, "the continent's five zones drawn: got " .. #pinned)
+bestMap = nil
+
+-- ---------------------------------------------------------------------------------------------
 -- 4. a node whose coordinates are missing: acquired, never positioned, hidden
 -- ---------------------------------------------------------------------------------------------
 
-pinned = {}
 local noCoords = worldMap:AcquirePin("NearbyMapNotesPinTemplate", "MapNotes", nil, nil, "icon", 1, 1, nil, 84, nil)
 assert(noCoords, "a node without coordinates still gets its pin")
 assert(noCoords.x == nil and noCoords.y == nil, "a node without coordinates is never positioned")
 assert(not noCoords:IsShown(), "a node without coordinates is hidden")
 
 print("Companion mock test OK: own passes, Region Icons passes, stitched placement, neighbourhood, "
-    .. "a node without coordinates")
+    .. "a demoted city drawn on its zone, Region Icons' switches obeyed, a node without coordinates")

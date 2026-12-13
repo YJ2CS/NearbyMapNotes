@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Local agent scratch: session context, temp probes, plans
+.omp/
+
+# Editor / OS noise
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Local backups (patched third-party files, installed addon copies)
+*.bak
+*.orig
+
+# release zips built locally (git archive)
+dist/
