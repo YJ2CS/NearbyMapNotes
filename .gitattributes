@@ -9,3 +9,7 @@ tools/** text eol=lf
 
 # RegionIcons/** is the upstream reference copy: not listed on purpose, so its bytes
 # are never rewritten by a checkout here.
+
+# images are binary: never normalise their bytes
+*.png binary
+*.tga binary
