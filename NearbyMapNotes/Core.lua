@@ -949,7 +949,7 @@ end
 -- What the canvas already carries, so nothing is drawn twice: the client draws its vignettes for
 -- the map underneath itself.
 local function CanvasSeen(map)
-    local seen = { vignette = {} }
+    local seen = { vignette = {}, offer = {} }
     if map and map.EnumeratePinsByTemplate then
         for _, template in ipairs({ "VignettePinTemplate", "VignettePinPOIButtonTemplate" }) do
             local ok, iter = pcall(map.EnumeratePinsByTemplate, map, template)
@@ -990,9 +990,101 @@ local function DrawVignettes(map, zone, host, seen)
     return n
 end
 
+-- Available quests (the client's QuestOfferDataProvider): the yellow "!" of an ordinary one and the
+-- blue "!" of an important one. An offer is not in the quest log, so nothing else lists it; the atlas
+-- is the one the client's map legend uses for that classification (MapLegendFrameData.lua).
+local function OfferIcon(info)
+    if info.isImportant then return "atlas:UI-QuestPoiImportant-QuestBang" end
+    if info.isCampaign then return "atlas:Quest-Campaign-Available" end
+    if info.isLegendary then return "atlas:UI-QuestPoiLegendary-QuestBang" end
+    if info.isMeta then return "atlas:UI-QuestPoiWrapper-QuestBang" end
+    if info.isDaily then return "atlas:UI-QuestPoiRecurring-QuestBang" end
+    return "atlas:QuestNormal"
+end
+
+-- The client's own filters for an offer it will draw (QuestOfferDataProvider:ShouldAddQuestOffer).
+local function OfferShown(info)
+    if info.inProgress then return false end
+    if info.isHidden then
+        local track = C_Minimap and C_Minimap.IsTrackingHiddenQuests
+        if not (track and Call(track)) then return false end
+    end
+    if info.isAccountCompleted then
+        local track = C_Minimap and C_Minimap.IsTrackingAccountCompletedQuests
+        if not (track and Call(track)) then return false end
+    end
+    return true
+end
+
+-- The map a quest starts on must be the zone itself or one of its child maps (the client asks
+-- MapUtil.IsChildMapCached; walking the parents answers the same for a map already known).
+local function StartsOn(startMapID, zone)
+    if type(startMapID) ~= "number" or startMapID == 0 then return true end
+    local id, steps = startMapID, 0
+    while id and id ~= 0 and steps < 10 do
+        if id == zone then return true end
+        local info = MapInfo(id)
+        id = info and info.parentMapID
+        steps = steps + 1
+    end
+    return false
+end
+
+-- The quest lines of a zone are answered asynchronously after they were asked for (QUESTLINE_UPDATE),
+-- so the first look can be empty; asked once per zone, the answer redraws ours.
+local askedQuestLines = {}
+local function AskQuestLines(zone)
+    if askedQuestLines[zone] then return end
+    askedQuestLines[zone] = true
+    local api = C_QuestLine
+    if api and api.RequestQuestLinesForMap then Call(api.RequestQuestLinesForMap, zone) end
+end
+
+local function DrawQuestOffers(map, zone, host, seen)
+    local api = C_QuestLine
+    if not (api and api.GetAvailableQuestLines) then return 0 end
+    AskQuestLines(zone)
+    local lists = {}
+    local available = Call(api.GetAvailableQuestLines, zone)
+    if type(available) == "table" then lists[#lists + 1] = available end
+    if api.GetForceVisibleQuests then
+        local forced = Call(api.GetForceVisibleQuests, zone)
+        if type(forced) == "table" then lists[#lists + 1] = forced end
+    end
+    local n = 0
+    for _, list in ipairs(lists) do
+        for _, entry in ipairs(list) do
+            local info = type(entry) == "table" and entry or nil
+            if not info and api.GetQuestLineInfo then
+                info = Call(api.GetQuestLineInfo, entry, zone, false)       -- a forced-visible id
+            end
+            local questID = info and info.questID
+            local x, y = info and info.x, info and info.y
+            local key = type(questID) == "number" and (tostring(zone) .. ":" .. questID) or nil
+            if key and not seen.offer[key] and OfferShown(info)
+                and StartsOn(info.startMapID, zone)
+                and type(x) == "number" and type(y) == "number" then
+                local px, py = Place(zone, x, y, host)
+                if px then
+                    seen.offer[key] = true
+                    local icon = OfferIcon(info)
+                    map:AcquirePin(TEMPLATE, "Blizzard", px, py, icon,
+                        2.3, nil, "O" .. questID, zone, info.questName)
+                    if aoiLog then
+                        aoiLog[#aoiLog + 1] = ("O%s@%.3f,%.3f:%s"):format(tostring(questID), px, py, icon)
+                    end
+                    n = n + 1
+                end
+            end
+        end
+    end
+    return n
+end
+
 -- Every Blizzard world map pin of a zone the client would otherwise not draw on the host map.
 local function DrawBlizzard(map, zone, host, seen)
     local n = DrawAreaPOIs(map, zone, host)
+    n = n + DrawQuestOffers(map, zone, host, seen)
     n = n + DrawVignettes(map, zone, host, seen)
     return n
 end
@@ -1262,6 +1354,20 @@ HookMapButtons = function()
     end
 end
 
+-- A zone's quest lines are answered asynchronously (QUESTLINE_UPDATE): redraw ours when they land.
+local linesHooked
+local function WatchQuestLines()
+    if linesHooked or not (C_QuestLine and C_QuestLine.GetAvailableQuestLines) then return end
+    linesHooked = true
+    local frame = CreateFrame("Frame")
+    frame:RegisterEvent("QUESTLINE_UPDATE")
+    frame:SetScript("OnEvent", function()
+        if provider and WorldMapFrame and WorldMapFrame.IsShown and WorldMapFrame:IsShown() then
+            C_Timer.After(0, function() if provider then provider:RefreshAllData() end end)
+        end
+    end)
+end
+
 local function WatchSwitches()
     if watchedSwitches then return end
     watchedSwitches = true
@@ -1293,6 +1399,7 @@ function ns.Install()
     WorldMapFrame:AddDataProvider(provider)
     added = true
     WatchSwitches()
+    WatchQuestLines()
     -- HandyNotes refreshes only its own provider when a plugin is switched on or off; the pins on
     -- the nearby zones are ours, so they must be redrawn then too (a switched-off plugin's icons
     -- must go with the rest, not stay until the map is reopened)

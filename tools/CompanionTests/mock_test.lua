@@ -151,7 +151,14 @@ C_QuestLine = {
     RequestQuestLinesForMap = function(id) questLineAsked[id] = true end,
     GetAvailableQuestLines = function(id)
         if id ~= 88 then return {} end
-        return { { questID = 7003, x = 0.5, y = 0.5, startMapID = 88, questName = "Offer" } }
+        return {
+            { questID = 7003, x = 0.5, y = 0.5, startMapID = 88, isImportant = true, questName = "Blue" },
+            { questID = 7004, x = 0.5, y = 0.4, startMapID = 88, inProgress = true },
+            { questID = 7005, x = 0.5, y = 0.4, startMapID = 88, isHidden = true },
+            { questID = 7006, x = 0.5, y = 0.4, startMapID = 88, isAccountCompleted = true },
+            { questID = 7007, x = 0.4, y = 0.5, startMapID = 88, questName = "Yellow" },
+            { questID = 7008, x = 0.3, y = 0.3, startMapID = 85, questName = "Elsewhere" },
+        }
     end,
     GetForceVisibleQuests = function() return {} end,
 }
@@ -360,8 +367,8 @@ for _, pin in ipairs(pinned) do
         if pin.coord == 50005000 then mid = pin end
     end
 end
-assert(#pinned == 11, "two neighbours, the city and its Blizzard pins: got " .. #pinned)
-assert(city == 5, "the city's own pins and its Blizzard pins are drawn too: got " .. city)
+assert(#pinned == 13, "two neighbours, the city and its Blizzard pins: got " .. #pinned)
+assert(city == 7, "the city's own pins and its Blizzard pins are drawn too: got " .. city)
 assert(mid and near(mid.x, 0.3) and near(mid.y, 0.3) and mid:IsShown(),
     ("the city's middle placed at %s/%s on the zone"):format(tostring(mid and mid.x), tostring(mid and mid.y)))
 
@@ -399,10 +406,10 @@ _G.RegionIconsDB = { enabled = true, off = {} }
 bestMap = 88
 pinned = {}
 provider:RefreshAllData()
-assert(#pinned == 11, "neighbours, the demoted city and its Blizzard pins drawn here: got " .. #pinned)
+assert(#pinned == 13, "neighbours, the demoted city and its Blizzard pins drawn here: got " .. #pinned)
 local city = 0
 for _, pin in ipairs(pinned) do if pin.uiMapID == 88 then city = city + 1 end end
-assert(city == 5, "the city's pins and its Blizzard pins are among them: got " .. city)
+assert(city == 7, "the city's pins and its Blizzard pins are among them: got " .. city)
 
 -- ---------------------------------------------------------------------------------------------
 -- 6. Region Icons' own switches: off leaves the passes to this addon, its "other addons" off hides it
@@ -412,13 +419,13 @@ _G.RegionIconsDB = { enabled = false, off = {} }
 assert(not ns._RegionIconsActive(), "Region Icons switched off: own passes")
 pinned = {}
 provider:RefreshAllData()
-assert(#pinned == 11, "off: the neighbours, the city and its Blizzard pins drawn here, got " .. #pinned)
+assert(#pinned == 13, "off: the neighbours, the city and its Blizzard pins drawn here, got " .. #pinned)
 
 _G.RegionIconsDB = { enabled = true, worldmap = false, off = {} }
 assert(not ns._RegionIconsActive(), "its world map switched off: own passes")
 pinned = {}
 provider:RefreshAllData()
-assert(#pinned == 11, "world map off: drawn here too, got " .. #pinned)
+assert(#pinned == 13, "world map off: drawn here too, got " .. #pinned)
 
 _G.RegionIconsDB = { enabled = true, addons = false, off = {} }
 pinned = {}
@@ -463,6 +470,16 @@ provider:RefreshAllData()
 
 local byCoord = {}
 for _, pin in ipairs(pinned) do if pin.coord then byCoord[pin.coord] = pin end end
+assert(byCoord.O7003, "the city's important offer is bridged")
+assert(byCoord.O7003.texture.atlas == "UI-QuestPoiImportant-QuestBang",
+    "an important offer wears the client's blue \"!\": " .. tostring(byCoord.O7003.texture.atlas))
+assert(questLineAsked[88], "the zone's quest lines were asked for")
+assert(byCoord.O7007 and byCoord.O7007.texture.atlas == "QuestNormal",
+    "an ordinary offer wears the client's yellow \"!\": "
+        .. tostring(byCoord.O7007 and byCoord.O7007.texture.atlas))
+for _, id in ipairs({ "O7004", "O7005", "O7006", "O7008" }) do
+    assert(not byCoord[id], "an offer the client would not draw is skipped: " .. id)
+end
 assert(byCoord["vignette-1"], "the city's vignette is bridged")
 assert(byCoord["vignette-1"].mapFile == "Chest", "the vignette keeps its own name")
 
@@ -477,4 +494,4 @@ NearbyMapNotesDB.blizzardOff = nil
 
 print("Companion mock test OK: own passes, Region Icons passes, stitched placement, neighbourhood, "
     .. "a demoted city drawn on its zone, Region Icons' switches obeyed, a node without coordinates, "
-    .. "the client's own area POIs and vignettes bridged once")
+    .. "the client's own area POIs, available quests and vignettes bridged once")
