@@ -534,10 +534,8 @@ worldMap.EnumerateAllPins = function()
     local i = 0
     return function() i = i + 1; return listed[i] end
 end
-print("place", qx, qy)
 pinned = {}
 provider:RefreshAllData()
-for _, pin in ipairs(pinned) do io.write(tostring(pin.coord), " ") end print()
 for _, pin in ipairs(pinned) do
     assert(pin.coord ~= "501", "an icon the client already shows is not drawn over (area POI)")
     assert(pin.coord ~= "Q7009", "an icon the client already shows is not drawn over (quest)")
