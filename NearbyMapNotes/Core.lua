@@ -1000,6 +1000,16 @@ local function LearnedQuests()
     return db.questAtlas
 end
 
+-- The client's own pins also carry where they sit on that map. Learned per map and quest with the
+-- art, a bridged marker lands where the game itself puts it, even for a quest whose waypoint the
+-- quest-log API no longer answers for.
+local function LearnedPins()
+    local db = _G.NearbyMapNotesDB
+    if type(db) ~= "table" then return nil end
+    db.pins = db.pins or {}
+    return db.pins
+end
+
 local function CanvasSeen(map)
     local seen = { vignette = {}, offer = {}, quest = {}, hubAt = {}, at = {} }
     if map and map.EnumeratePinsByTemplate then
@@ -1036,6 +1046,8 @@ local function CanvasSeen(map)
             end
         end
         local learnedQ = LearnedQuests()
+        local pinDb = LearnedPins()
+        local shownID = map.GetMapID and map:GetMapID()
         local okQ, iterQ = pcall(map.EnumeratePinsByTemplate, map, "QuestPinTemplate")
         if okQ and type(iterQ) == "function" then
             for pin in iterQ do
@@ -1044,6 +1056,10 @@ local function CanvasSeen(map)
                     and pin.NormalTexture:GetAtlas() or nil
                 if learnedQ and type(id) == "number" and type(ring) == "string" and ring ~= "" then
                     learnedQ[id] = ring
+                    local x, y = Call(pin.GetPosition, pin)
+                    if pinDb and shownID and type(x) == "number" and type(y) == "number" then
+                        pinDb[shownID .. ":" .. id] = { x = x, y = y, atlas = ring, kind = "quest" }
+                    end
                 end
             end
         end
@@ -1058,6 +1074,10 @@ local function CanvasSeen(map)
                 end
                 if learned and type(id) == "number" and type(atlas) == "string" and atlas ~= "" then
                     learned[id] = atlas
+                    local px, py = Call(pin.GetPosition, pin)
+                    if pinDb and shownID and type(px) == "number" and type(py) == "number" then
+                        pinDb[shownID .. ":" .. id] = { x = px, y = py, atlas = atlas, kind = "offer" }
+                    end
                 end
             end
         end
@@ -1128,11 +1148,27 @@ local function DrawLogQuests(map, zone, host, seen)
         return 0
     end
     local best = {}
+    local learnedPins = LearnedPins()
+    local function LearnedPoint(questID)
+        local e = learnedPins and learnedPins[tostring(zone) .. ":" .. questID]
+        if e and e.kind == "quest" then return e.x, e.y end
+    end
+    local function Take(questID, x, y)
+        local icon = QuestRing(questID)
+        local point = ("%s:%.3f,%.3f"):format(tostring(zone), x, y)
+        local rank = QuestRank(icon)
+        local slot = best[point]
+        if not slot or rank > slot.rank then
+            best[point] = { rank = rank, id = questID, x = x, y = y, icon = icon,
+                title = Call(api.GetTitleForQuestID, questID) }
+        end
+    end
     for i = 1, Call(api.GetNumQuestLogEntries) or 0 do
         local info = Call(api.GetInfo, i)
         local questID = info and info.questID
         if type(questID) == "number" then
-            local x, y = Call(api.GetNextWaypointForMap, questID, zone)
+            local x, y = LearnedPoint(questID)
+            if type(x) ~= "number" then x, y = Call(api.GetNextWaypointForMap, questID, zone) end
             if type(x) == "number" and type(y) == "number" then
                 local icon = QuestRing(questID)
                 if aoiLog and #aoiLog < 24 then
@@ -1142,13 +1178,19 @@ local function DrawLogQuests(map, zone, host, seen)
                         tostring(Call(C_QuestInfoSystem and C_QuestInfoSystem.GetQuestClassification, questID)),
                         icon)
                 end
-                local point = ("%s:%.3f,%.3f"):format(tostring(zone), x, y)
-                local rank = QuestRank(icon)
-                local slot = best[point]
-                if not slot or rank > slot.rank then
-                    best[point] = { rank = rank, id = questID, x = x, y = y, icon = icon,
-                        title = Call(api.GetTitleForQuestID, questID) }
-                end
+                Take(questID, x, y)
+            end
+        end
+    end
+    -- a quest the client drew on that map but the quest log no longer answers for (finished, or its
+    -- waypoint moved): its own pin's point and art are used, so the marker stays where the game has it
+    if learnedPins then
+        for key, e in pairs(learnedPins) do
+            local zoneID, questID = key:match("^(%d+):(%d+)$")
+            if tonumber(zoneID) == zone and e.kind == "quest" then
+                local already = false
+                for _, slot in pairs(best) do if slot.id == tonumber(questID) then already = true break end end
+                if not already then Take(tonumber(questID), e.x, e.y) end
             end
         end
     end
@@ -1242,7 +1284,10 @@ local function DrawQuestOffers(map, zone, host, seen)
                 info = Call(api.GetQuestLineInfo, entry, zone, false)       -- a forced-visible id
             end
             local questID = info and info.questID
+            local learnedPin = LearnedPins()
+            local e = learnedPin and questID and learnedPin[tostring(zone) .. ":" .. questID]
             local x, y = info and info.x, info and info.y
+            if e and e.kind == "offer" then x, y = e.x, e.y end
             local key = type(questID) == "number" and (tostring(zone) .. ":" .. questID) or nil
             if key and not seen.offer[key] and OfferShown(info)
                 and StartsOn(info.startMapID, zone)
