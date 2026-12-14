@@ -559,6 +559,19 @@ assert(shownPOI, "a hidden pin of the client does not block ours")
 worldMap.EnumerateAllPins = nil
 pinned = {}
 
+-- the probe writes nothing unless it is switched on for a local test
+pinned = {}
+provider:RefreshAllData()
+assert(NearbyMapNotesDB.probe == nil and (NearbyMapNotesDB.trace or {})[1] == nil,
+    "probe off by default: nothing recorded")
+NearbyMapNotesDB.probeOn = true
+pinned = {}
+provider:RefreshAllData()
+assert((NearbyMapNotesDB.trace or {})[1] ~= nil, "probe on: a trace entry is written")
+NearbyMapNotesDB.probeOn = nil
+NearbyMapNotesDB.trace = nil
+pinned = {}
+
 -- /nmn blizzard off: none of them
 NearbyMapNotesDB.blizzardOff = true
 pinned = {}

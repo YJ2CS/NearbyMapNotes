@@ -368,7 +368,14 @@ local function ProbeOnce()
     end
 end
 local probed = false
+-- The probe stays off unless it is switched on for a local test (`/nmn probe`): it builds strings and
+-- keeps a trace history in the saved variables, which a normal player should not pay for.
+local function ProbeOn()
+    return type(NearbyMapNotesDB) == "table" and NearbyMapNotesDB.probeOn == true
+end
+
 local function Trace(rec)
+    if not ProbeOn() then return end
     rec.at = type(date) == "function" and date("%H:%M:%S") or "?"
     local trace = NearbyMapNotesDB.trace or {}
     NearbyMapNotesDB.trace = trace
@@ -549,6 +556,7 @@ end
 -- [probe] every 2 s while the map is open: the canvas as it is now (a new refresh restarts it)
 local pollGen = 0
 local function StartPoll()
+    if not ProbeOn() then return end
     pollGen = pollGen + 1
     local gen, left = pollGen, 150
     local function tick()
@@ -1316,7 +1324,7 @@ local function Pass(mapID, realMap, host, place)
     local toldPlugin = false
     local before = drawn                                                                 -- [probe]
     local counts, errors = {}, {}                                                       -- [probe]
-    probeNotes = {}                                                                     -- [probe]
+    probeNotes = ProbeOn() and {} or nil                                                -- [probe]
     local mapNotesHidden = not MapNotesShownFor(host or mapID, mapID) or MapNotesOff()
     for pluginName in pairs(HandyNotesAddon().plugins or {}) do
         if pluginName == "MapNotes" and mapNotesHidden then
@@ -1335,7 +1343,7 @@ local function Pass(mapID, realMap, host, place)
         end
         end
     end
-    local midnight = table.concat(probeNotes, " ")                                  -- [probe]
+    local midnight = probeNotes and table.concat(probeNotes, " ") or ""             -- [probe]
     probeNotes = nil                                                                -- [probe]
     return { total = drawn - before, plugins = table.concat(counts, " "),           -- [probe]
         midnight = midnight ~= "" and midnight or nil,                              -- [probe]
@@ -1361,7 +1369,7 @@ local function NewProvider()
     -- earlier neighbours' stay. Without Region Icons the shown-map call does that loop here, and
     -- the pins are moved onto the shown map before they are acquired.
     function p:RefreshAllData()
-        if not probed then probed = true pcall(ProbeOnce) end                  -- [probe]
+        if ProbeOn() and not probed then probed = true pcall(ProbeOnce) end     -- [probe]
         HookMapButtons()
         local map = self:GetMap()
         if not map then return end
@@ -1403,7 +1411,7 @@ local function NewProvider()
         -- the client's own POIs of the player's map (Blizzard: portals, vaults, NPCs): it draws them
         -- only for the map underneath, so they are drawn here like the zones' pins
         local aois, aoiErr = 0, nil                                              -- [probe]
-        aoiLog = {}                                                                 -- [probe]
+        aoiLog = ProbeOn() and {} or nil                                            -- [probe]
         local blizzard = not BlizzardOff()
         local seen = blizzard and CanvasSeen(map) or nil
         for _, zone in ipairs(blizzard and PlayerMaps(shown) or {}) do
@@ -1424,6 +1432,7 @@ local function NewProvider()
 
         -- [probe]
         local function Record(tag, active)
+            if not ProbeOn() then return end
             Trace({ tag = tag, shown = shown, map = mapID, active = active and true or false,
                 best = Call(C_Map and C_Map.GetBestMapForUnit, "player"),
                 zones = ruleText(zones), own = ruleText(own), drawn = drawn, aois = aois, aoiErr = aoiErr,
@@ -1669,6 +1678,12 @@ SlashCmdList["NEARBYMAPNOTES"] = function(msg)
         NearbyMapNotesDB.mapNotesOff = not (NearbyMapNotesDB and NearbyMapNotesDB.mapNotesOff)
         if provider then provider:RefreshAllData() end
         Print("MapNotes pins on nearby zones: " .. (NearbyMapNotesDB.mapNotesOff and "off" or "on"))
+        return
+    end
+    if msg:match("probe") then
+        NearbyMapNotesDB.probeOn = not ProbeOn()
+        Print("probe (trace / aoi / pois in NearbyMapNotesDB): " .. (ProbeOn() and "on" or "off"))
+        if ProbeOn() and provider then provider:RefreshAllData() end
         return
     end
     if msg:match("redraw") then
