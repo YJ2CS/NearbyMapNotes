@@ -45,6 +45,7 @@ local function Frame(name)
     function f:SetScript(k, fn) self.scripts[k] = fn end
     function f:GetScript(k) return self.scripts[k] end
     function f:GetName() return self.name end
+    function f:IsShown() return self.shown ~= false end
     return f
 end
 
@@ -201,6 +202,11 @@ C_VignetteInfo = {
 -- addon presence: Region Icons off for the first half, on for the second
 _G.RegionIconsDB = nil
 local loadedAddons = { HandyNotes = true, HandyNotes_MapNotes = true }
+-- MapNotes' settings: with a profile present, MapNotesShownFor answers for a zone outside Quel'Thalas
+-- too (that is where ContinentOfMap used to be called and did not exist)
+_G.HandyNotes_MapNotesRetailDB = {
+    profile = { activate = {}, showZoneEasternKingdom = true },
+}
 _G.C_AddOns = { IsAddOnLoaded = function(_, name) return loadedAddons[name] == true end }
 
 local refreshPluginCalls = 0        -- HandyNotes' shared method: a pass must not go through it
@@ -580,6 +586,30 @@ for _, pin in ipairs(pinned) do
     assert(pin.pluginName ~= "Blizzard", "blizzard pins off: " .. tostring(pin.coord))
 end
 NearbyMapNotesDB.blizzardOff = nil
+
+-- RequestRedraw: one redraw per burst, and none while the map is closed
+worldMap.shown = true
+local queued = {}
+local savedAfter = _G.C_Timer.After
+_G.C_Timer.After = function(_, fn) queued[#queued + 1] = fn end
+ns._RequestRedraw(0.1) ns._RequestRedraw(0.1) ns._RequestRedraw(0)
+assert(#queued == 1, "three requests coalesce into one, got " .. #queued)
+pinned = {}
+provider:RefreshAllData()
+local baseline = #pinned
+assert(baseline > 0, "baseline refresh draws something")
+pinned = {}
+queued[1]()
+assert(#pinned == baseline, "the coalesced redraw drew once: got " .. #pinned .. " of " .. baseline)
+queued = {}
+worldMap.shown = false
+ns._RequestRedraw(0)
+assert(#queued == 1, "a request while the map is closed is still scheduled")
+queued[1]()
+assert(#pinned == baseline, "but it draws nothing while the map is closed")
+worldMap.shown = true
+_G.C_Timer.After = savedAfter
+pinned = {}
 
 print("Companion mock test OK: own passes, Region Icons passes, stitched placement, neighbourhood, "
     .. "a demoted city drawn on its zone, Region Icons' switches obeyed, a node without coordinates, "

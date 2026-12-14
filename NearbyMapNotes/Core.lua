@@ -47,6 +47,26 @@ local provider, added, takenOver
 
 local function Print(msg) print(PREFIX .. " " .. tostring(msg)) end
 
+-- One redraw per burst, never while the map is closed. HandyNotes reports one change through
+-- UpdatePluginMap -> UpdateWorldMapPlugin (both were hooked: two full redraws per message), and
+-- WorldMapFrame asks the provider itself when the map opens, so nothing has to run in between.
+local redrawPending = false
+local function RequestRedraw(delay)
+    if redrawPending then return end
+    redrawPending = true
+    local function run()
+        redrawPending = false
+        if not provider then return end
+        if not (WorldMapFrame and WorldMapFrame.IsShown and WorldMapFrame:IsShown()) then return end
+        provider:RefreshAllData()
+    end
+    if C_Timer and C_Timer.After then
+        C_Timer.After(delay or 0.1, run)
+    else
+        run()
+    end
+end
+
 -- HandyNotes, when it's loaded.
 local function HandyNotesAddon()
     local AceAddon = LibStub and LibStub("AceAddon-3.0", true)
@@ -66,10 +86,20 @@ local function HandyNotesProfile()
     return hn and hn.db and hn.db.profile
 end
 
+-- C_Map.GetMapInfo behind a pcall, cached: it is asked per zone, per offer and on every parent
+-- walk, and the answer for a map does not change while the client is running.
+local mapInfos = {}
 local function MapInfo(mapID)
-    if not (mapID and C_Map and C_Map.GetMapInfo) then return nil end
-    local ok, info = pcall(C_Map.GetMapInfo, mapID)
-    return ok and info or nil
+    if not mapID then return nil end
+    local cached = mapInfos[mapID]
+    if cached ~= nil then return cached or nil end
+    local info = false
+    if C_Map and C_Map.GetMapInfo then
+        local ok, v = pcall(C_Map.GetMapInfo, mapID)
+        if ok then info = v or false end
+    end
+    mapInfos[mapID] = info
+    return info or nil
 end
 
 local function AddonLoaded(name)
@@ -103,12 +133,13 @@ local rects, continents, zonesOn = {}, {}, {}
 
 -- A map's rectangle on another: left, right, top, bottom, or nil (cached).
 local function Rect(mapID, onMap)
-    local key = tostring(mapID) .. ">" .. tostring(onMap)
-    local r = rects[key]
+    local byOn = rects[mapID]
+    if not byOn then byOn = {} rects[mapID] = byOn end
+    local r = byOn[onMap]
     if r == nil then
         local l, rr, t, b = Call(C_Map and C_Map.GetMapRectOnMap, mapID, onMap)
         r = (l and rr and t and b and rr > l and b > t) and { l, rr, t, b } or false
-        rects[key] = r
+        byOn[onMap] = r
     end
     if r then return r[1], r[2], r[3], r[4] end
 end
@@ -201,12 +232,16 @@ local function Neighbours(host)
 end
 
 -- OpenMap's stitched map is up: its view runs past the map underneath.
+local stitchedCache
 local function Stitched()
+    if stitchedCache ~= nil then return stitchedCache end
     local api = _G.OpenMapAPI
-    if not (api and type(api.WorldFromMap) == "function" and type(api.MapFromWorld) == "function") then
-        return false
+    local result = false
+    if api and type(api.WorldFromMap) == "function" and type(api.MapFromWorld) == "function" then
+        result = Call(api.IsStitched) and true or false
     end
-    return Call(api.IsStitched) and true or false
+    stitchedCache = result
+    return result
 end
 
 -- Region Icons, when it is running: it runs this provider once per neighbouring zone and moves the
@@ -579,29 +614,42 @@ local function StartPoll()
     if C_Timer and C_Timer.After then C_Timer.After(2, tick) end
 end
 
--- Where a point (0-1) of `source` lands on the map `host` shows, or nil off it.
-local function Place(source, x, y, host)
-    if type(x) ~= "number" or type(y) ~= "number" or not (source and host) then return nil end
-    if source == host then return x, y end
+-- Where points of `source` land on the map `host` shows. Built once per (source, host) for a
+-- refresh: the old per-point version asked Stitched() (a pcall) and Rect (a string key) for every
+-- single node - thousands of pcalls and temporary strings per redraw.
+local transforms = {}
+
+local function BuildTransform(source, host)
+    if source == host then
+        return function(x, y) return x, y end
+    end
     -- the source is drawn on host itself (the city on the zone put up in its place): the client's own
     -- rectangle. It is asked for on the parent, the only form it answers for a nested map (OpenMap's
     -- chain reads the same one on the way down, Stitch.lua)
     if ParentOf(source) == host then
         local l, r, t, b = Rect(source, host)
         if l and type(r) == "number" and type(t) == "number" and type(b) == "number" then
-            local px, py = l + x * (r - l), t + y * (b - t)
-            if px and py and px >= -REACH and px <= 1 + REACH and py >= -REACH and py <= 1 + REACH then
-                return px, py
+            local w, h = r - l, b - t
+            return function(x, y)
+                local px, py = l + x * w, t + y * h
+                if px >= -REACH and px <= 1 + REACH and py >= -REACH and py <= 1 + REACH then
+                    return px, py
+                end
+                return nil
             end
-            return nil
         end
     end
     if Stitched() then
-        local u, v = Call(OpenMapAPI.WorldFromMap, source, x, y)
-        local px, py
-        if u and v then px, py = Call(OpenMapAPI.MapFromWorld, host, u, v) end
-        if type(px) == "number" and type(py) == "number" then
-            if px >= -REACH and px <= 1 + REACH and py >= -REACH and py <= 1 + REACH then return px, py end
+        local wf, mf = OpenMapAPI.WorldFromMap, OpenMapAPI.MapFromWorld
+        return function(x, y)
+            local u, v = Call(wf, source, x, y)
+            if not u then return nil end
+            local px, py
+            if u and v then px, py = Call(mf, host, u, v) end
+            if type(px) == "number" and type(py) == "number"
+                and px >= -REACH and px <= 1 + REACH and py >= -REACH and py <= 1 + REACH then
+                return px, py
+            end
             return nil
         end
     end
@@ -612,21 +660,45 @@ local function Place(source, x, y, host)
         if host == continent then hl, hr, ht, hb = 0, 1, 0, 1 else hl, hr, ht, hb = Rect(host, continent) end
         if sl and hl and type(sr) == "number" and type(st) == "number" and type(sb) == "number"
             and type(hr) == "number" and type(ht) == "number" and type(hb) == "number" then
-            local px = (sl + x * (sr - sl) - hl) / (hr - hl)
-            local py = (st + y * (sb - st) - ht) / (hb - ht)
-            if px >= 0 and px <= 1 and py >= 0 and py <= 1 then return px, py end
-            return nil
+            local sw, sh, hw, hh = sr - sl, sb - st, hr - hl, hb - ht
+            return function(x, y)
+                local px = (sl + x * sw - hl) / hw
+                local py = (st + y * sh - ht) / hh
+                if px >= 0 and px <= 1 and py >= 0 and py <= 1 then return px, py end
+                return nil
+            end
         end
     end
     -- last resort: the client's own conversion
     if CreateVector2D then
-        local c, world = Call(C_Map and C_Map.GetWorldPosFromMapPos, source, CreateVector2D(x, y))
-        if c and world then
-            local _, pos = Call(C_Map and C_Map.GetMapPosFromWorldPos, c, world, host)
-            local px, py = pos and Call(pos.GetXY, pos)
-            if px and px >= 0 and px <= 1 and py >= 0 and py <= 1 then return px, py end
+        return function(x, y)
+            local c, world = Call(C_Map and C_Map.GetWorldPosFromMapPos, source, CreateVector2D(x, y))
+            if c and world then
+                local _, pos = Call(C_Map and C_Map.GetMapPosFromWorldPos, c, world, host)
+                local px, py = pos and Call(pos.GetXY, pos)
+                if px and px >= 0 and px <= 1 and py and py >= 0 and py <= 1 then return px, py end
+            end
         end
     end
+    return function() return nil end
+end
+
+local function PlaceTransform(source, host)
+    local byHost = transforms[source]
+    if not byHost then byHost = {} transforms[source] = byHost end
+    local f = byHost[host]
+    if not f then
+        f = BuildTransform(source, host)
+        byHost[host] = f
+    end
+    return f
+end
+
+local function Place(source, x, y, host)
+    if type(x) ~= "number" or type(y) ~= "number" or not (source and host) then return nil end
+    local px, py = PlaceTransform(source, host)(x, y)
+    if px ~= nil then return px, py end
+    return nil
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -800,7 +872,7 @@ end
 -- its furniture pins grow once per neighbouring zone on every map open. Its body is short and
 -- stable (HandyNotes.lua: enabled check, the plugin's node iterator, an optional zone translation,
 -- then the pin), so the passes do it themselves and only draw pins.
-local function DrawPlugin(view, pluginName, mapID)
+local function DrawPlugin(view, pluginName, mapID, hbd)
     local hn = HandyNotesAddon()
     local handler = hn and hn.plugins and hn.plugins[pluginName]
     local prof = hn and hn.db and hn.db.profile
@@ -818,7 +890,6 @@ local function DrawPlugin(view, pluginName, mapID)
     if not map then return end
     local iter, state, first = Call(get, handler, mapID, false)
     if type(iter) ~= "function" then return end
-    local hbd = HereBeDragons()
     for coord, nodeMap, iconpath, scale, alpha in iter, state, first do
         if type(coord) == "number" then
             local x, y = math.floor(coord / 10000) / 10000, (coord % 10000) / 10000
@@ -911,7 +982,7 @@ local function MapNotesShownFor(host, zone)
     if info.mapType == 3 then
         local name = MN_QUELTHALAS_ZONES[host] and "QuelThalas" or nil
         if not name then
-            local cont = ContinentOfMap(host)
+            local cont = ContinentOf(host)
             name = cont and MN_ZONE_KEYS[cont] or nil
         end
         if act and act.ZoneMap == false then return false end
@@ -932,10 +1003,39 @@ end
 -- Is the client already showing something at that point of the shown map? (positions are in the
 -- shown map's 0..1 space, i.e. after Place)
 local OCCUPIED = 0.006
+
+-- points bucketed on a grid of one tolerance cell: Occupied used to scan every visible pin on the
+-- canvas for every mark placed (points x pins). A mark only has to look at its 3x3 neighbouring
+-- cells, and a point is within tolerance only if its cell is one of them.
+local function SeePoint(seen, x, y)
+    local grid = seen.grid
+    local cx, cy = math.floor(x / OCCUPIED), math.floor(y / OCCUPIED)
+    local col = grid[cx]
+    if not col then col = {} grid[cx] = col end
+    local cell = col[cy]
+    if not cell then cell = {} col[cy] = cell end
+    cell[#cell + 1] = x
+    cell[#cell + 1] = y
+end
+
 local function Occupied(seen, px, py)
-    if not (seen and seen.at) then return false end
-    for _, p in ipairs(seen.at) do
-        if math.abs(p[1] - px) <= OCCUPIED and math.abs(p[2] - py) <= OCCUPIED then return true end
+    local grid = seen and seen.grid
+    if not grid then return false end
+    local cx, cy = math.floor(px / OCCUPIED), math.floor(py / OCCUPIED)
+    for dx = -1, 1 do
+        local col = grid[cx + dx]
+        if col then
+            for dy = -1, 1 do
+                local cell = col[cy + dy]
+                if cell then
+                    for i = 1, #cell, 2 do
+                        if math.abs(cell[i] - px) <= OCCUPIED and math.abs(cell[i + 1] - py) <= OCCUPIED then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
     end
     return false
 end
@@ -1009,7 +1109,7 @@ local function LearnedQuests()
 end
 
 local function CanvasSeen(map)
-    local seen = { vignette = {}, offer = {}, offerPlaced = {}, at = {} }
+    local seen = { vignette = {}, offer = {}, offerPlaced = {}, grid = {} }
     if map and map.EnumeratePinsByTemplate then
         -- every pin the client (or another addon) already put on this canvas: nothing of ours may be
         -- drawn on top of one. Drawing there duplicated the game's own markers and hid MapNotes'
@@ -1019,7 +1119,7 @@ local function CanvasSeen(map)
             -- it draws its own) is no reason to drop ours: nothing of the game is on screen there
             if pin.IsShown and not pin:IsShown() then return end
             local x, y = Call(pin.GetPosition, pin)
-            if type(x) == "number" and type(y) == "number" then seen.at[#seen.at + 1] = { x, y } end
+            if type(x) == "number" and type(y) == "number" then SeePoint(seen, x, y) end
         end
         local okAll, iterAll = false, nil
         if map.EnumerateAllPins then okAll, iterAll = pcall(map.EnumerateAllPins, map) end
@@ -1326,12 +1426,13 @@ local function Pass(mapID, realMap, host, place)
     local counts, errors = {}, {}                                                       -- [probe]
     probeNotes = ProbeOn() and {} or nil                                                -- [probe]
     local mapNotesHidden = not MapNotesShownFor(host or mapID, mapID) or MapNotesOff()
+    local hbd = HereBeDragons()
     for pluginName in pairs(HandyNotesAddon().plugins or {}) do
         if pluginName == "MapNotes" and mapNotesHidden then
             -- its own map button switched the layer off; HandyNotes does not know about that switch
         else
         local got = drawn                                                               -- [probe]
-        local ok, err = pcall(DrawPlugin, view, pluginName, mapID)
+        local ok, err = pcall(DrawPlugin, view, pluginName, mapID, hbd)
         if drawn > got then counts[#counts + 1] = pluginName .. ":" .. (drawn - got) end -- [probe]
         if not ok then
             errors[#errors + 1] = pluginName .. ":" .. tostring(err)                    -- [probe]
@@ -1369,6 +1470,8 @@ local function NewProvider()
     -- earlier neighbours' stay. Without Region Icons the shown-map call does that loop here, and
     -- the pins are moved onto the shown map before they are acquired.
     function p:RefreshAllData()
+        stitchedCache = nil              -- the map/view can change between refreshes
+        transforms = {}                  -- placement transforms, rebuilt once per refresh
         if ProbeOn() and not probed then probed = true pcall(ProbeOnce) end     -- [probe]
         HookMapButtons()
         local map = self:GetMap()
@@ -1541,31 +1644,38 @@ end
 
 -- [switches] MapNotes' own hide button and HandyNotes' plugin toggles change without a world map
 -- refresh: watch them while the map is open and redraw when one changes
-local watchedSwitches, switchSig
-local function SwitchSignature()
+local watchedSwitches
+local switchSeen, switchSeenN = {}, 0
+-- The boolean switches that change without a world map refresh (MapNotes' button, plugin toggles).
+-- Compared as primitives into a reused array each second: no strings, no sort, no allocation.
+local function SwitchesChanged()
+    local n, changed = 0, false
+    local function push(v)
+        n = n + 1
+        if switchSeen[n] ~= v then switchSeen[n] = v changed = true end
+    end
     local hn = HandyNotesAddon()
     local prof = hn and hn.db and hn.db.profile
-    local out = {}
     local p = MapNotesProfile()
     if p then
         for key, value in pairs(p) do
             if type(value) == "boolean" and (key:find("^show") or key == "activate") then
-                out[#out + 1] = key .. tostring(value)
+                push(key) push(value)
             end
         end
         if type(p.activate) == "table" then
             for key, value in pairs(p.activate) do
-                if type(value) == "boolean" then out[#out + 1] = "activate." .. key .. tostring(value) end
+                if type(value) == "boolean" then push(0) push(key) push(value) end
             end
         end
     end
     if prof and prof.enabledPlugins then
         for name in pairs(hn.plugins or {}) do
-            out[#out + 1] = name .. (prof.enabledPlugins[name] ~= false and "1" or "0")
+            push(name) push(prof.enabledPlugins[name] ~= false)
         end
     end
-    table.sort(out)
-    return table.concat(out, ",")
+    if n ~= switchSeenN then changed = true switchSeenN = n end
+    return changed
 end
 -- MapNotes' corner button (Krowi_WorldMapButtons*) writes its switches and never asks HandyNotes to
 -- refresh: hook each button's OnClick (added after its own handler) so those clicks redraw ours too
@@ -1577,7 +1687,7 @@ HookMapButtons = function()
             hookedButtons[i] = true
             button:HookScript("OnClick", function(_, mouseButton)
                 Trace({ tag = "hook", what = "button" .. i .. ":" .. tostring(mouseButton) })
-                C_Timer.After(0, function() if provider then provider:RefreshAllData() end end)
+                RequestRedraw(0)
             end)
         end
     end
@@ -1592,7 +1702,7 @@ local function WatchQuestLines()
     frame:RegisterEvent("QUESTLINE_UPDATE")
     frame:SetScript("OnEvent", function()
         if provider and WorldMapFrame and WorldMapFrame.IsShown and WorldMapFrame:IsShown() then
-            C_Timer.After(0, function() if provider then provider:RefreshAllData() end end)
+            RequestRedraw(0)
         end
     end)
 end
@@ -1602,9 +1712,7 @@ local function WatchSwitches()
     watchedSwitches = true
     local function tick()
         if WorldMapFrame and WorldMapFrame.IsShown and WorldMapFrame:IsShown() then
-            local sig = SwitchSignature()
-            if switchSig and sig ~= switchSig and provider then provider:RefreshAllData() end
-            switchSig = sig
+            if SwitchesChanged() then RequestRedraw(0) end
         end
         C_Timer.After(1, tick)
     end
@@ -1638,11 +1746,12 @@ function ns.Install()
         local function redraw(what)
             Trace({ tag = "hook", what = what })                              -- [probe]
             -- ours only: a full WorldMapFrame refresh re-runs every provider, and some of them leak
-            -- pins (a furniture-seller icon that grows with every toggle)
-            C_Timer.After(0, function() if provider then provider:RefreshAllData() end end)
+            -- pins (a furniture-seller icon that grows with every toggle). UpdateWorldMapPlugin is
+            -- not hooked: its only caller is UpdatePluginMap, which is.
+            RequestRedraw(0.05)
         end
-        for _, name in ipairs({ "UpdateWorldMap", "UpdateWorldMapPlugin", "UpdatePluginMap" }) do
-            if type(hn[name]) == "function" then
+        for _, name in ipairs({ "UpdateWorldMap", "UpdatePluginMap" }) do
+            if type(hn[name]) == "function" and type(hooksecurefunc) == "function" then
                 hooksecurefunc(hn, name, function() redraw(name) end)
             end
         end
@@ -1706,3 +1815,4 @@ function ns._Pass(mapID, realMap, host, place) return Pass(mapID, realMap, host,
 function ns._Neighbours(host) return Neighbours(host) end
 function ns._Place(source, x, y, host) return Place(source, x, y, host) end
 function ns._RegionIconsActive() return RegionIconsActive() end
+function ns._RequestRedraw(delay) return RequestRedraw(delay) end
