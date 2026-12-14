@@ -748,7 +748,8 @@ end
 -- for the same node is updated in place on the next redraw instead of being released and acquired.
 function NearbyMapNotesPinMixin:OnAcquired(pluginName, x, y, iconpath, scale, alpha, coord, uiMapID, mapFile)
     -- a pin coming out of the canvas pool may have been reset by the client: forget the caches
-    self.nmnX, self.nmnY, self.nmnSize, self.nmnAlpha, self.nmnIcon = nil, nil, nil, nil, nil
+    self.nmnX, self.nmnY, self.nmnSize, self.nmnAlpha, self.nmnIcon, self.nmnShown
+        = nil, nil, nil, nil, nil, nil
     self:Apply(pluginName, x, y, iconpath, scale, alpha, coord, uiMapID, mapFile)
 end
 
@@ -758,27 +759,31 @@ function NearbyMapNotesPinMixin:Apply(pluginName, x, y, iconpath, scale, alpha, 
         probeNotes[#probeNotes + 1] = ("%s@%s,%s"):format(tostring(coord),
             tostring(x), tostring(y))
     end
-    self.pluginName = pluginName
-    self.coord = coord
-    self.uiMapID = uiMapID
-    self.mapFile = mapFile
+    if self.pluginName ~= pluginName then self.pluginName = pluginName end
+    if self.coord ~= coord then self.coord = coord end
+    if self.uiMapID ~= uiMapID then self.uiMapID = uiMapID end
+    if self.mapFile ~= mapFile then self.mapFile = mapFile end
     -- A node without usable coordinates (a plugin's own data gap, or one it acquires before its map
     -- is known) has nowhere to go: SetPosition takes two numbers. It is kept - HandyNotes goes on
     -- calling into every pin it was handed - and stays hidden. StandMap's `place` tests the same two
     -- types before it moves a point.
     local positioned = type(x) == "number" and type(y) == "number"
     if positioned then
-        -- a reused pin usually keeps its point: skip the setter when nothing moved
+        -- a reused pin usually keeps its point and stays shown: skip the setters when nothing moved
         if self.nmnX ~= x or self.nmnY ~= y then
             self.nmnX, self.nmnY = x, y
             self:SetPosition(x, y)
         end
+        -- a pin from the pool may still be hidden (it was for a point off the map when it was last
+        -- acquired, or StandMap hid it): shown again only when it is not shown already
+        if not self.nmnShown then
+            if self.Show then self:Show() end
+            self.nmnShown = true
+        end
     else
         self:Hide()
+        self.nmnShown = false
     end
-    -- a pin from the pool may still be hidden (it was for a point off the map when it was last
-    -- acquired): acquired again is shown again, or it stays invisible for good
-    if positioned and self.Show then self:Show() end
 
     -- the scale/alpha come from the refresh (read once there): looking them up here meant a
     -- LibStub + AceAddon lookup per pin, thousands per redraw
@@ -907,6 +912,7 @@ local function StandMap(real, mapID, place)
                     if px then return real:AcquirePin(TEMPLATE, pluginName, px, py, ...) end
                     local pin = real:AcquirePin(TEMPLATE, pluginName, x, y, ...)
                     if pin and pin.Hide then pin:Hide() end
+                    if pin then pin.nmnShown = false end
                     return pin
                 end
                 return real:AcquirePin(TEMPLATE, pluginName, x, y, ...)
@@ -1754,11 +1760,13 @@ local function NewProvider()
         if type(map.EnumeratePinsByTemplate) == "function" then
             local okEnum, iter = pcall(map.EnumeratePinsByTemplate, map, TEMPLATE)
             if okEnum and type(iter) == "function" then
+                -- only the requested plugin's pins: the rest are not consulted and not removed
                 pool = {}
+                local byMap = {}
+                pool[pluginName] = byMap
                 for pin in iter do
-                    if type(pin) == "table" and pin.pluginName and pin.uiMapID ~= nil and pin.coord ~= nil then
-                        local byMap = pool[pin.pluginName]
-                        if not byMap then byMap = {} pool[pin.pluginName] = byMap end
+                    if type(pin) == "table" and pin.pluginName == pluginName
+                        and pin.uiMapID ~= nil and pin.coord ~= nil then
                         local slot = byMap[pin.uiMapID]
                         if not slot then slot = {} byMap[pin.uiMapID] = slot end
                         if slot[pin.coord] == nil then slot[pin.coord] = pin end
@@ -1910,12 +1918,21 @@ local function WatchSwitches()
     if watchedSwitches then return end
     watchedSwitches = true
     local function tick()
-        if WorldMapFrame and WorldMapFrame.IsShown and WorldMapFrame:IsShown() then
-            if SwitchesChanged() then RequestRedraw(0) end
+        if not (WorldMapFrame and WorldMapFrame.IsShown and WorldMapFrame:IsShown()) then
+            return                          -- stopped while the map is closed; OnShow starts it again
         end
+        if SwitchesChanged() then RequestRedraw(0) end
         C_Timer.After(1, tick)
     end
-    C_Timer.After(1, tick)
+    local function start()
+        if C_Timer and C_Timer.After then C_Timer.After(1, tick) end
+    end
+    if WorldMapFrame and type(WorldMapFrame.HookScript) == "function" then
+        WorldMapFrame:HookScript("OnShow", start)
+    end
+    if WorldMapFrame and WorldMapFrame.IsShown and WorldMapFrame:IsShown() then
+        start()
+    end
 end
 
 -- Adds the provider to the world map, once it and the client's pin mixins are there (the client's

@@ -618,6 +618,28 @@ worldMap.pinTemplates = nil
 worldMap.AcquirePin = origAcquire
 pinned = {}
 
+-- an unchanged reused pin that is still shown is not shown again
+worldMap.mapID = 84
+bestMap = nil
+pinned = {}
+worldMap.pinTemplates = { NearbyMapNotesPinTemplate = pinned }
+worldMap.RemovePin = function(_, pin)
+    for i = #pinned, 1, -1 do if pinned[i] == pin then table.remove(pinned, i) end end
+end
+provider:RefreshAllData()
+local shownPin
+for _, p in ipairs(pinned) do if p:IsShown() then shownPin = p break end end
+assert(shownPin, "a shown pin exists after the first refresh")
+local showCalls = 0
+local origShow = shownPin.Show
+shownPin.Show = function(self) showCalls = showCalls + 1 return origShow(self) end
+provider:RefreshAllData()
+assert(showCalls == 0, "an unchanged reused pin is not shown again, got " .. showCalls)
+assert(shownPin:IsShown(), "the reused pin is still shown")
+worldMap.RemovePin = nil
+worldMap.pinTemplates = nil
+pinned = {}
+
 -- one plugin changed: only that plugin's nodes are redrawn, other plugins' pins are left alone
 worldMap.mapID = 84
 bestMap = nil
