@@ -587,6 +587,37 @@ for _, pin in ipairs(pinned) do
 end
 NearbyMapNotesDB.blizzardOff = nil
 
+-- a redraw with the same nodes reuses the pins already on the canvas instead of re-acquiring them
+worldMap.mapID = 84
+bestMap = nil
+pinned = {}
+worldMap.pinTemplates = { NearbyMapNotesPinTemplate = pinned }
+local acquiredCount = 0
+local origAcquire = worldMap.AcquirePin
+worldMap.AcquirePin = function(...) acquiredCount = acquiredCount + 1 return origAcquire(...) end
+provider:RefreshAllData()
+local firstCount = #pinned
+assert(firstCount == 6, "fresh canvas: draws everything, got " .. firstCount)
+acquiredCount = 0
+provider:RefreshAllData()
+assert(acquiredCount == 0, "same nodes: reuses every pin, acquired " .. acquiredCount)
+assert(#pinned == firstCount, "no duplicate pins: got " .. #pinned)
+-- a pin whose node is no longer asked for is removed, the rest stay
+local stale = worldMap:AcquirePin("NearbyMapNotesPinTemplate", "MapNotes", 0.2, 0.2, "icon", 1, 1, 9999, 84, nil)
+assert(#pinned == firstCount + 1, "the stale pin is on the canvas")
+local removed = 0
+worldMap.RemovePin = function(_, pin)
+    removed = removed + 1
+    for i = #pinned, 1, -1 do if pinned[i] == pin then table.remove(pinned, i) end end
+end
+provider:RefreshAllData()
+assert(removed == 1, "one stale pin removed, got " .. tostring(removed))
+assert(#pinned == firstCount, "count back to the drawn set, got " .. #pinned)
+worldMap.RemovePin = nil
+worldMap.pinTemplates = nil
+worldMap.AcquirePin = origAcquire
+pinned = {}
+
 -- RequestRedraw: one redraw per burst, and none while the map is closed
 worldMap.shown = true
 local queued = {}

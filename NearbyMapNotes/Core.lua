@@ -728,7 +728,15 @@ function NearbyMapNotesPinMixin:OnLoad()
     if self.SetScalingLimits then self:SetScalingLimits(1, 1.0, 1.2) end
 end
 
+-- OnAcquired fills a freshly acquired pin. Apply does the work, so a pin that is still on the canvas
+-- for the same node is updated in place on the next redraw instead of being released and acquired.
 function NearbyMapNotesPinMixin:OnAcquired(pluginName, x, y, iconpath, scale, alpha, coord, uiMapID, mapFile)
+    -- a pin coming out of the canvas pool may have been reset by the client: forget the caches
+    self.nmnX, self.nmnY, self.nmnSize, self.nmnAlpha, self.nmnIcon = nil, nil, nil, nil, nil
+    self:Apply(pluginName, x, y, iconpath, scale, alpha, coord, uiMapID, mapFile)
+end
+
+function NearbyMapNotesPinMixin:Apply(pluginName, x, y, iconpath, scale, alpha, coord, uiMapID, mapFile)
     drawn = drawn + 1
     if probeNotes and pluginName == "HandyNotes_Midnight" then                 -- [probe]
         probeNotes[#probeNotes + 1] = ("%s@%s,%s"):format(tostring(coord),
@@ -744,7 +752,11 @@ function NearbyMapNotesPinMixin:OnAcquired(pluginName, x, y, iconpath, scale, al
     -- types before it moves a point.
     local positioned = type(x) == "number" and type(y) == "number"
     if positioned then
-        self:SetPosition(x, y)
+        -- a reused pin usually keeps its point: skip the setter when nothing moved
+        if self.nmnX ~= x or self.nmnY ~= y then
+            self.nmnX, self.nmnY = x, y
+            self:SetPosition(x, y)
+        end
     else
         self:Hide()
     end
@@ -756,12 +768,14 @@ function NearbyMapNotesPinMixin:OnAcquired(pluginName, x, y, iconpath, scale, al
     local iconScale = (profile and profile.icon_scale) or 1
     local iconAlpha = (profile and profile.icon_alpha) or 1
     local size = 12 * iconScale * (scale or 1)
-    self:SetSize(size, size)
-    local a = iconAlpha * (alpha or 1)
-    self:SetAlpha(math.max(0, math.min(1, a)))
+    if self.nmnSize ~= size then self.nmnSize = size self:SetSize(size, size) end
+    local a = math.max(0, math.min(1, iconAlpha * (alpha or 1)))
+    if self.nmnAlpha ~= a then self.nmnAlpha = a self:SetAlpha(a) end
 
     local t = self.texture
     if not (t and iconpath ~= nil) then return end
+    if self.nmnIcon == iconpath then return end
+    self.nmnIcon = iconpath
     if type(iconpath) == "string" and iconpath:sub(1, 6) == "atlas:" then
         -- a Blizzard area POI: the client names its icon by atlas, not by texture path
         t:SetTexCoord(0, 1, 0, 1)
@@ -834,6 +848,40 @@ end
 -- `place`: without Region Icons, this addon places the pins itself: the zone point is moved onto the
 -- shown map before the pin is acquired, and a pin off that map is acquired hidden (HandyNotes keeps
 -- calling into every pin it was handed, so it can't be dropped here).
+-- The map a refresh draws on. When the canvas can list our pins (EnumeratePinsByTemplate), a node
+-- that was already drawn keeps its pin and the pin is updated in place; pins whose node is gone are
+-- removed when the refresh finishes (RefreshAllData). Only a node never seen on this canvas costs
+-- an AcquirePin - a redraw after one plugin changed no longer rebuilds every pin of every zone.
+-- The pool is nested by plugin / map / coord, so no key string is built per node per redraw.
+local reusePool, reuseGen = nil, 0
+
+local function Sink(real)
+    return setmetatable({}, { __index = function(_, k)
+        if k == "AcquirePin" then
+            return function(_, template, pluginName, x, y, iconpath, scale, alpha, coord, uiMapID, mapFile)
+                if reusePool then
+                    local byMap = reusePool[pluginName]
+                    local slot = byMap and byMap[uiMapID]
+                    local pin = slot and slot[coord]
+                    if pin and pin.__reuseGen ~= reuseGen then
+                        pin.__reuseGen = reuseGen
+                        pin:Apply(pluginName, x, y, iconpath, scale, alpha, coord, uiMapID, mapFile)
+                        return pin
+                    end
+                end
+                local pin = real:AcquirePin(template, pluginName, x, y, iconpath, scale, alpha, coord, uiMapID, mapFile)
+                if pin and reusePool then pin.__reuseGen = reuseGen end
+                return pin
+            end
+        end
+        local v = real[k]
+        if type(v) == "function" then
+            return function(_, ...) return v(real, ...) end
+        end
+        return v
+    end })
+end
+
 local function StandMap(real, mapID, place)
     return setmetatable({}, { __index = function(_, k)
         if k == "GetMapID" then return function() return mapID end end
@@ -1472,12 +1520,12 @@ local function NewProvider()
     function p:RefreshAllData()
         stitchedCache = nil              -- the map/view can change between refreshes
         transforms = {}                  -- placement transforms, rebuilt once per refresh
+        reusePool = nil                  -- set again once the canvas has been listed
         if ProbeOn() and not probed then probed = true pcall(ProbeOnce) end     -- [probe]
         HookMapButtons()
         local map = self:GetMap()
         if not map then return end
         local mapID = map:GetMapID()          -- always asked: Region Icons drops a provider that never is
-        self:RemoveAllData()
         if not mapID then return end
 
         local shown = WorldMapFrame and WorldMapFrame.GetMapID and WorldMapFrame:GetMapID()
@@ -1517,14 +1565,52 @@ local function NewProvider()
         aoiLog = ProbeOn() and {} or nil                                            -- [probe]
         local blizzard = not BlizzardOff()
         local seen = blizzard and CanvasSeen(map) or nil
+
+        -- what the canvas already holds for our template: reused by node, stale entries removed below
+        local pool = nil
+        reuseGen = reuseGen + 1
+        local gen = reuseGen
+        if type(map.EnumeratePinsByTemplate) == "function" then
+            local okEnum, iter = pcall(map.EnumeratePinsByTemplate, map, TEMPLATE)
+            if okEnum and type(iter) == "function" then
+                pool = {}
+                for pin in iter do
+                    if type(pin) == "table" and pin.pluginName and pin.uiMapID ~= nil and pin.coord ~= nil then
+                        local byMap = pool[pin.pluginName]
+                        if not byMap then byMap = {} pool[pin.pluginName] = byMap end
+                        local slot = byMap[pin.uiMapID]
+                        if not slot then slot = {} byMap[pin.uiMapID] = slot end
+                        if slot[pin.coord] == nil then slot[pin.coord] = pin end
+                    end
+                end
+            end
+        end
+        reusePool = pool
+        local drawMap = pool and Sink(map) or map
+        local function Finish()
+            if pool then
+                for _, byMap in pairs(pool) do
+                    for _, slot in pairs(byMap) do
+                        for _, pin in pairs(slot) do
+                            if pin.__reuseGen ~= gen then
+                                if type(map.RemovePin) == "function" then pcall(map.RemovePin, map, pin)
+                                elseif pin.Hide then pin:Hide() end
+                            end
+                        end
+                    end
+                end
+            end
+            reusePool = nil
+        end
+
         for _, zone in ipairs(blizzard and PlayerMaps(shown) or {}) do
-            local ok, n = pcall(DrawBlizzard, map, zone, shown, seen)
+            local ok, n = pcall(DrawBlizzard, drawMap, zone, shown, seen)
             if ok then aois = aois + n else aoiErr = tostring(n) end
         end
 
         local fails, drawnBy = {}, {}                                          -- [probe]
         local function Draw(zone)
-            local ok, stats = pcall(Pass, zone, map, shown,
+            local ok, stats = pcall(Pass, zone, drawMap, shown,
                 function(x, y) return Place(zone, x, y, shown) end)
             if not ok then
                 fails[#fails + 1] = zone .. ":" .. tostring(stats)
@@ -1582,11 +1668,13 @@ local function NewProvider()
             -- every zone is drawn here (its move would drop a city nested in the shown zone)
             for _, zone in ipairs(zones) do Draw(zone) end
             for _, zone in ipairs(own) do Draw(zone) end
+            Finish()
             Record("all", true)
             return
         end
         for _, zone in ipairs(zones) do Draw(zone) end
         for _, zone in ipairs(own) do Draw(zone) end
+        Finish()
         Record("all", false)
     end
 
