@@ -42,6 +42,7 @@ local PREFIX = "|cff55d6beNearbyMapNotes|r"
 local handyHooked           -- HandyNotes' own refreshes hooked (once)
 local HookMapButtons        -- defined with the switch watcher, called from each refresh
 local drawn = 0             -- icons the last refresh acquired
+local iconScaleCache, iconAlphaCache   -- HandyNotes' icon size/alpha, read once per refresh
 local probeNotes            -- [probe] what one pass acquired, plugin by plugin
 local provider, added, takenOver
 
@@ -50,15 +51,30 @@ local function Print(msg) print(PREFIX .. " " .. tostring(msg)) end
 -- One redraw per burst, never while the map is closed. HandyNotes reports one change through
 -- UpdatePluginMap -> UpdateWorldMapPlugin (both were hooked: two full redraws per message), and
 -- WorldMapFrame asks the provider itself when the map opens, so nothing has to run in between.
-local redrawPending = false
-local function RequestRedraw(delay)
-    if redrawPending then return end
+local redrawPending, redrawPlugins
+local function RequestRedraw(delay, pluginName)
+    if redrawPending then
+        if not redrawPlugins then return end            -- a full redraw is already pending
+        if type(pluginName) ~= "string" or pluginName == "" then
+            redrawPlugins = nil                         -- upgrade the pending work to a full redraw
+        else
+            redrawPlugins[pluginName] = true
+        end
+        return
+    end
     redrawPending = true
+    redrawPlugins = (type(pluginName) == "string" and pluginName ~= "") and { [pluginName] = true } or nil
     local function run()
         redrawPending = false
+        local plugins = redrawPlugins
+        redrawPlugins = nil
         if not provider then return end
         if not (WorldMapFrame and WorldMapFrame.IsShown and WorldMapFrame:IsShown()) then return end
-        provider:RefreshAllData()
+        if plugins and provider.RefreshPlugin then
+            for name in pairs(plugins) do provider:RefreshPlugin(name) end
+        else
+            provider:RefreshAllData()
+        end
     end
     if C_Timer and C_Timer.After then
         C_Timer.After(delay or 0.1, run)
@@ -764,12 +780,11 @@ function NearbyMapNotesPinMixin:Apply(pluginName, x, y, iconpath, scale, alpha, 
     -- acquired): acquired again is shown again, or it stays invisible for good
     if positioned and self.Show then self:Show() end
 
-    local profile = HandyNotesProfile()
-    local iconScale = (profile and profile.icon_scale) or 1
-    local iconAlpha = (profile and profile.icon_alpha) or 1
-    local size = 12 * iconScale * (scale or 1)
+    -- the scale/alpha come from the refresh (read once there): looking them up here meant a
+    -- LibStub + AceAddon lookup per pin, thousands per redraw
+    local size = 12 * (iconScaleCache or 1) * (scale or 1)
     if self.nmnSize ~= size then self.nmnSize = size self:SetSize(size, size) end
-    local a = math.max(0, math.min(1, iconAlpha * (alpha or 1)))
+    local a = math.max(0, math.min(1, (iconAlphaCache or 1) * (alpha or 1)))
     if self.nmnAlpha ~= a then self.nmnAlpha = a self:SetAlpha(a) end
 
     local t = self.texture
@@ -1198,7 +1213,8 @@ local function CanvasSeen(map)
                 local id = pin and pin.questID
                 local ring = pin and pin.NormalTexture and pin.NormalTexture.GetAtlas
                     and pin.NormalTexture:GetAtlas() or nil
-                if learnedQ and type(id) == "number" and type(ring) == "string" and ring ~= "" then
+                if learnedQ and type(id) == "number" and type(ring) == "string" and ring ~= ""
+                    and learnedQ[id] ~= ring then
                     learnedQ[id] = ring
                 end
             end
@@ -1212,7 +1228,8 @@ local function CanvasSeen(map)
                 if type(atlas) ~= "string" and pin and pin.Texture and pin.Texture.GetAtlas then
                     atlas = pin.Texture:GetAtlas()
                 end
-                if learned and type(id) == "number" and type(atlas) == "string" and atlas ~= "" then
+                if learned and type(id) == "number" and type(atlas) == "string" and atlas ~= ""
+                    and learned[id] ~= atlas then
                     learned[id] = atlas
                 end
             end
@@ -1278,33 +1295,46 @@ end
 -- Several quests share one quest giver; the client draws one marker per hub (QuestHubPinMixin) and
 -- lists the rest in its tooltip. Drawing every quest put eight rings on the same point, so one pin
 -- per point is drawn, the most telling of them (important over campaign over the rest).
+-- the quest log is read once per refresh, not once per zone
+local questLogCache
+local function QuestLogIDs()
+    if questLogCache then return questLogCache end
+    local api = C_QuestLog
+    local out = {}
+    if api and api.GetNumQuestLogEntries and api.GetInfo then
+        for i = 1, Call(api.GetNumQuestLogEntries) or 0 do
+            local info = Call(api.GetInfo, i)
+            local questID = info and info.questID
+            if type(questID) == "number" then out[#out + 1] = questID end
+        end
+    end
+    questLogCache = out
+    return out
+end
+
 local function DrawLogQuests(map, zone, host, seen)
     local api = C_QuestLog
     if not (api and api.GetNumQuestLogEntries and api.GetInfo and api.GetNextWaypointForMap) then
         return 0
     end
     local best = {}
-    for i = 1, Call(api.GetNumQuestLogEntries) or 0 do
-        local info = Call(api.GetInfo, i)
-        local questID = info and info.questID
-        if type(questID) == "number" then
-            local x, y = Call(api.GetNextWaypointForMap, questID, zone)
-            if type(x) == "number" and type(y) == "number" then
-                local icon = QuestRing(questID)
-                if aoiLog and #aoiLog < 24 then
-                    -- every quest of the log that lands on this zone, with its classification, so a
-                    -- point that picked the wrong marker can be explained
-                    aoiLog[#aoiLog + 1] = ("c%s@%.3f,%.3f:cls%s:%s"):format(tostring(questID), x, y,
-                        tostring(Call(C_QuestInfoSystem and C_QuestInfoSystem.GetQuestClassification, questID)),
-                        icon)
-                end
-                local point = ("%s:%.3f,%.3f"):format(tostring(zone), x, y)
-                local rank = QuestRank(icon)
-                local slot = best[point]
-                if not slot or rank > slot.rank then
-                    best[point] = { rank = rank, id = questID, x = x, y = y, icon = icon,
-                        title = Call(api.GetTitleForQuestID, questID) }
-                end
+    for _, questID in ipairs(QuestLogIDs()) do
+        local x, y = Call(api.GetNextWaypointForMap, questID, zone)
+        if type(x) == "number" and type(y) == "number" then
+            local icon = QuestRing(questID)
+            if aoiLog and #aoiLog < 24 then
+                -- every quest of the log that lands on this zone, with its classification, so a
+                -- point that picked the wrong marker can be explained
+                aoiLog[#aoiLog + 1] = ("c%s@%.3f,%.3f:cls%s:%s"):format(tostring(questID), x, y,
+                    tostring(Call(C_QuestInfoSystem and C_QuestInfoSystem.GetQuestClassification, questID)),
+                    icon)
+            end
+            local point = ("%s:%.3f,%.3f"):format(tostring(zone), x, y)
+            local rank = QuestRank(icon)
+            local slot = best[point]
+            if not slot or rank > slot.rank then
+                best[point] = { rank = rank, id = questID, x = x, y = y, icon = icon,
+                    title = Call(api.GetTitleForQuestID, questID) }
             end
         end
     end
@@ -1464,7 +1494,7 @@ local function DrawBlizzard(map, zone, host, seen)
     return n
 end
 
-local function Pass(mapID, realMap, host, place)
+local function Pass(mapID, realMap, host, place, only)
     local hn = HandyNotesProvider()
     if not hn then return nil end
     local map = StandMap(realMap, mapID, place)
@@ -1475,10 +1505,7 @@ local function Pass(mapID, realMap, host, place)
     probeNotes = ProbeOn() and {} or nil                                                -- [probe]
     local mapNotesHidden = not MapNotesShownFor(host or mapID, mapID) or MapNotesOff()
     local hbd = HereBeDragons()
-    for pluginName in pairs(HandyNotesAddon().plugins or {}) do
-        if pluginName == "MapNotes" and mapNotesHidden then
-            -- its own map button switched the layer off; HandyNotes does not know about that switch
-        else
+    local function One(pluginName)
         local got = drawn                                                               -- [probe]
         local ok, err = pcall(DrawPlugin, view, pluginName, mapID, hbd)
         if drawn > got then counts[#counts + 1] = pluginName .. ":" .. (drawn - got) end -- [probe]
@@ -1490,6 +1517,14 @@ local function Pass(mapID, realMap, host, place)
                 Print("a HandyNotes plugin errored while drawing a nearby zone (that plugin is skipped): " .. tostring(err))
             end
         end
+    end
+    if only then
+        -- one plugin only (HandyNotes_NotifyUpdate named it): MapNotes' own hide switch still applies
+        if not (only == "MapNotes" and mapNotesHidden) then One(only) end
+    else
+        for pluginName in pairs(HandyNotesAddon().plugins or {}) do
+            -- its own map button switched the layer off; HandyNotes does not know about that switch
+            if not (pluginName == "MapNotes" and mapNotesHidden) then One(pluginName) end
         end
     end
     local midnight = probeNotes and table.concat(probeNotes, " ") or ""             -- [probe]
@@ -1521,6 +1556,10 @@ local function NewProvider()
         stitchedCache = nil              -- the map/view can change between refreshes
         transforms = {}                  -- placement transforms, rebuilt once per refresh
         reusePool = nil                  -- set again once the canvas has been listed
+        questLogCache = nil              -- the quest log is read once per refresh
+        local prof = HandyNotesProfile()
+        iconScaleCache = (prof and prof.icon_scale) or 1
+        iconAlphaCache = (prof and prof.icon_alpha) or 1
         if ProbeOn() and not probed then probed = true pcall(ProbeOnce) end     -- [probe]
         HookMapButtons()
         local map = self:GetMap()
@@ -1678,6 +1717,78 @@ local function NewProvider()
         Record("all", false)
     end
 
+    -- One HandyNotes plugin changed (HandyNotes_NotifyUpdate names it): redraw only that plugin's
+    -- pins on the shown map instead of every plugin of every zone. Other plugins' pins are not
+    -- touched; this plugin's pins whose node is gone, or that of a plugin now switched off, are
+    -- removed.
+    function p:RefreshPlugin(pluginName)
+        if type(pluginName) ~= "string" or pluginName == "" then return self:RefreshAllData() end
+        if not HandyNotesProvider() then return end
+        local map = self:GetMap()
+        if not map then return end
+        local mapID = map:GetMapID()
+        local shown = WorldMapFrame and WorldMapFrame.GetMapID and WorldMapFrame:GetMapID()
+        if not (mapID and shown and mapID == shown) then return end
+        if RegionIconsHidesUs() then return end
+        stitchedCache = nil
+        transforms = {}
+        questLogCache = nil
+        local prof = HandyNotesProfile()
+        iconScaleCache = (prof and prof.icon_scale) or 1
+        iconAlphaCache = (prof and prof.icon_alpha) or 1
+
+        local shownInfo = MapInfo(shown)
+        local zones = Neighbours(shown)
+        local own = {}
+        if shownInfo and shownInfo.mapType == ZONE then
+            local listed = {}
+            for _, zone in ipairs(zones) do listed[zone] = true end
+            for _, zone in ipairs(PlayerMaps(shown)) do
+                if not listed[zone] then own[#own + 1] = zone end
+            end
+        end
+
+        reuseGen = reuseGen + 1
+        local gen = reuseGen
+        local pool = nil
+        if type(map.EnumeratePinsByTemplate) == "function" then
+            local okEnum, iter = pcall(map.EnumeratePinsByTemplate, map, TEMPLATE)
+            if okEnum and type(iter) == "function" then
+                pool = {}
+                for pin in iter do
+                    if type(pin) == "table" and pin.pluginName and pin.uiMapID ~= nil and pin.coord ~= nil then
+                        local byMap = pool[pin.pluginName]
+                        if not byMap then byMap = {} pool[pin.pluginName] = byMap end
+                        local slot = byMap[pin.uiMapID]
+                        if not slot then slot = {} byMap[pin.uiMapID] = slot end
+                        if slot[pin.coord] == nil then slot[pin.coord] = pin end
+                    end
+                end
+            end
+        end
+        reusePool = pool
+        local drawMap = pool and Sink(map) or map
+        local function Draw(zone)
+            pcall(Pass, zone, drawMap, shown, function(x, y) return Place(zone, x, y, shown) end, pluginName)
+        end
+        for _, zone in ipairs(zones) do Draw(zone) end
+        for _, zone in ipairs(own) do Draw(zone) end
+        if pool then
+            local byMap = pool[pluginName]
+            if byMap then
+                for _, slot in pairs(byMap) do
+                    for _, pin in pairs(slot) do
+                        if pin.__reuseGen ~= gen then
+                            if type(map.RemovePin) == "function" then pcall(map.RemovePin, map, pin)
+                            elseif pin.Hide then pin:Hide() end
+                        end
+                    end
+                end
+            end
+        end
+        reusePool = nil
+    end
+
     return p
 end
 
@@ -1831,16 +1942,22 @@ function ns.Install()
     local hn = HandyNotesAddon()
     if hn and not handyHooked then
         handyHooked = true
-        local function redraw(what)
+        local function redraw(what, pluginName)
             Trace({ tag = "hook", what = what })                              -- [probe]
             -- ours only: a full WorldMapFrame refresh re-runs every provider, and some of them leak
             -- pins (a furniture-seller icon that grows with every toggle). UpdateWorldMapPlugin is
-            -- not hooked: its only caller is UpdatePluginMap, which is.
-            RequestRedraw(0.05)
+            -- not hooked: its only caller is UpdatePluginMap, which is. UpdatePluginMap names the
+            -- plugin that changed, so only that plugin's pins are redrawn.
+            RequestRedraw(0.05, what == "UpdatePluginMap" and pluginName or nil)
         end
-        for _, name in ipairs({ "UpdateWorldMap", "UpdatePluginMap" }) do
-            if type(hn[name]) == "function" and type(hooksecurefunc) == "function" then
-                hooksecurefunc(hn, name, function() redraw(name) end)
+        if type(hooksecurefunc) == "function" then
+            if type(hn.UpdateWorldMap) == "function" then
+                hooksecurefunc(hn, "UpdateWorldMap", function() redraw("UpdateWorldMap") end)
+            end
+            if type(hn.UpdatePluginMap) == "function" then
+                hooksecurefunc(hn, "UpdatePluginMap", function(_, _, pluginName)
+                    redraw("UpdatePluginMap", pluginName)
+                end)
             end
         end
     end
@@ -1903,4 +2020,4 @@ function ns._Pass(mapID, realMap, host, place) return Pass(mapID, realMap, host,
 function ns._Neighbours(host) return Neighbours(host) end
 function ns._Place(source, x, y, host) return Place(source, x, y, host) end
 function ns._RegionIconsActive() return RegionIconsActive() end
-function ns._RequestRedraw(delay) return RequestRedraw(delay) end
+function ns._RequestRedraw(delay, pluginName) return RequestRedraw(delay, pluginName) end

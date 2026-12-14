@@ -618,6 +618,68 @@ worldMap.pinTemplates = nil
 worldMap.AcquirePin = origAcquire
 pinned = {}
 
+-- one plugin changed: only that plugin's nodes are redrawn, other plugins' pins are left alone
+worldMap.mapID = 84
+bestMap = nil
+pinned = {}
+worldMap.pinTemplates = { NearbyMapNotesPinTemplate = pinned }
+worldMap.RemovePin = function(_, pin)
+    for i = #pinned, 1, -1 do if pinned[i] == pin then table.remove(pinned, i) end end
+end
+provider:RefreshAllData()
+local basePins = #pinned
+local otherPin = worldMap:AcquirePin("NearbyMapNotesPinTemplate", "OtherPlugin", 0.11, 0.11, "icon", 1, 1, 77, 84, nil)
+local staleMN = worldMap:AcquirePin("NearbyMapNotesPinTemplate", "MapNotes", 0.12, 0.12, "icon", 1, 1, 8888, 84, nil)
+local acqCount = 0
+local origAcq2 = worldMap.AcquirePin
+worldMap.AcquirePin = function(...) acqCount = acqCount + 1 return origAcq2(...) end
+local queuedP = {}
+local savedAfter2 = _G.C_Timer.After
+_G.C_Timer.After = function(_, fn) queuedP[#queuedP + 1] = fn end
+ns._RequestRedraw(0.1, "MapNotes")
+ns._RequestRedraw(0.1, "MapNotes")
+assert(#queuedP == 1, "two plugin requests coalesce, got " .. #queuedP)
+queuedP[1]()
+_G.C_Timer.After = savedAfter2
+worldMap.AcquirePin = origAcq2
+assert(acqCount == 0, "the plugin refresh reuses its pins, acquired " .. acqCount)
+local hasOther, hasStale = false, false
+for _, p in ipairs(pinned) do
+    if p == otherPin then hasOther = true end
+    if p == staleMN then hasStale = true end
+end
+assert(hasOther, "another plugin's pin is left alone")
+assert(not hasStale, "the changed plugin's stale pin is removed")
+assert(#pinned == basePins + 1, "only the other plugin's pin remains extra, got " .. #pinned)
+-- a plugin request followed by a full request upgrades to a full redraw
+queuedP = {}
+_G.C_Timer.After = function(_, fn) queuedP[#queuedP + 1] = fn end
+ns._RequestRedraw(0.1, "MapNotes")
+ns._RequestRedraw(0.1)
+assert(#queuedP == 1, "the upgrade coalesces into the pending callback")
+queuedP[1]()
+_G.C_Timer.After = savedAfter2
+worldMap.RemovePin = nil
+worldMap.pinTemplates = nil
+pinned = {}
+
+-- the icon scale/alpha are read once per refresh: no LibStub lookup per pin
+worldMap.mapID = 84
+bestMap = nil
+pinned = {}
+local libCount = 0
+local origLibStub = _G.LibStub
+_G.LibStub = function(...) libCount = libCount + 1 return origLibStub(...) end
+provider:RefreshAllData()
+local firstLib = libCount
+libCount = 0
+provider:RefreshAllData()
+local secondLib = libCount
+_G.LibStub = origLibStub
+assert(secondLib < firstLib * 2 + 20, "LibStub calls stay flat across a reuse redraw")
+assert(secondLib <= 20, "no LibStub lookup per pin: " .. secondLib .. " for " .. #pinned .. " pins")
+pinned = {}
+
 -- RequestRedraw: one redraw per burst, and none while the map is closed
 worldMap.shown = true
 local queued = {}
