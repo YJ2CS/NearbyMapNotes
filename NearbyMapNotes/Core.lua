@@ -1001,7 +1001,7 @@ local function LearnedQuests()
 end
 
 local function CanvasSeen(map)
-    local seen = { vignette = {}, offer = {}, quest = {}, hubAt = {}, at = {} }
+    local seen = { vignette = {}, offer = {}, offerPlaced = {}, at = {} }
     if map and map.EnumeratePinsByTemplate then
         -- every pin the client (or another addon) already put on this canvas: nothing of ours may be
         -- drawn on top of one. Drawing there duplicated the game's own markers and hid MapNotes'
@@ -1152,14 +1152,23 @@ local function DrawLogQuests(map, zone, host, seen)
             end
         end
     end
-    local n = 0
-    for point, pick in pairs(best) do
+    local placed = {}
+    for _, pick in pairs(best) do
         local px, py = Place(zone, pick.x, pick.y, host)
-        if px and Occupied(seen, px, py) and aoiLog then
+        if px then
+            local key = ("%.2f,%.2f"):format(px, py)
+            local slot = placed[key]
+            if not slot or pick.rank > slot.rank then pick.px, pick.py = px, py placed[key] = pick end
+        end
+    end
+    local n = 0
+    for key, pick in pairs(placed) do
+        local px, py = pick.px, pick.py
+        local offered = seen.offerPlaced and seen.offerPlaced[key]
+        if not offered and Occupied(seen, px, py) and aoiLog then
             aoiLog[#aoiLog + 1] = ("xQ%s@%.3f,%.3f:occupied"):format(tostring(pick.id), px, py)
         end
-        if px and not Occupied(seen, px, py) then
-            seen.hubAt[point] = true          -- only a pin really drawn hides an offer there
+        if not offered and not Occupied(seen, px, py) then
             map:AcquirePin(TEMPLATE, "Blizzard", px, py, pick.icon,
                 2.3, nil, "Q" .. pick.id, zone, pick.title)
             if aoiLog then aoiLog[#aoiLog + 1] = ("Q%s@%.3f,%.3f:%s"):format(
@@ -1223,6 +1232,13 @@ local function AskQuestLines(zone)
     if api and api.RequestQuestLinesForMap then Call(api.RequestQuestLinesForMap, zone) end
 end
 
+local function OfferRank(icon)
+    if icon:find("Important") then return 20 end
+    if icon:find("Campaign") then return 19 end
+    if icon:find("Recurring") or icon:find("Legendary") or icon:find("Wrapper") then return 18 end
+    return 14
+end
+
 local function DrawQuestOffers(map, zone, host, seen)
     local api = C_QuestLine
     if not (api and api.GetAvailableQuestLines) then return 0 end
@@ -1234,7 +1250,9 @@ local function DrawQuestOffers(map, zone, host, seen)
         local forced = Call(api.GetForceVisibleQuests, zone)
         if type(forced) == "table" then lists[#lists + 1] = forced end
     end
-    local n = 0
+    -- several quest lines of one quest giver land on the same pixel: one marker there, the most
+    -- telling of them, as the client's own hub pin does
+    local placed = {}
     for _, list in ipairs(lists) do
         for _, entry in ipairs(list) do
             local info = type(entry) == "table" and entry or nil
@@ -1242,30 +1260,40 @@ local function DrawQuestOffers(map, zone, host, seen)
                 info = Call(api.GetQuestLineInfo, entry, zone, false)       -- a forced-visible id
             end
             local questID = info and info.questID
-            local x, y = info and info.x, info and info.y
             local key = type(questID) == "number" and (tostring(zone) .. ":" .. questID) or nil
             if key and not seen.offer[key] and OfferShown(info)
                 and StartsOn(info.startMapID, zone)
-                and type(x) == "number" and type(y) == "number" then
+                and type(info.x) == "number" and type(info.y) == "number" then
                 local learned = LearnedOffers()
                 local icon = learned and learned[questID] and ("atlas:" .. learned[questID])
                     or OfferIcon(info)
-                local point = ("%s:%.3f,%.3f"):format(tostring(zone), x, y)
                 local px, py
-                if icon and not seen.hubAt[point] then px, py = Place(zone, x, y, host) end
-                if px and Occupied(seen, px, py) and aoiLog then
-                    aoiLog[#aoiLog + 1] = ("xO%s@%.3f,%.3f:occupied"):format(tostring(questID), px, py)
-                end
-                if px and not Occupied(seen, px, py) then
+                if icon then px, py = Place(zone, info.x, info.y, host) end
+                if px then
                     seen.offer[key] = true
-                    map:AcquirePin(TEMPLATE, "Blizzard", px, py, icon,
-                        2.3, nil, "O" .. questID, zone, info.questName)
-                    if aoiLog then
-                        aoiLog[#aoiLog + 1] = ("O%s@%.3f,%.3f:%s"):format(tostring(questID), px, py, icon)
+                    local point = ("%.2f,%.2f"):format(px, py)
+                    local rank = OfferRank(icon)
+                    local slot = placed[point]
+                    if not slot or rank > slot.rank then
+                        placed[point] = { rank = rank, id = questID, px = px, py = py, icon = icon,
+                            title = info.questName }
                     end
-                    n = n + 1
                 end
             end
+        end
+    end
+    local n = 0
+    for point, pick in pairs(placed) do
+        if Occupied(seen, pick.px, pick.py) then
+            if aoiLog then aoiLog[#aoiLog + 1] = ("xO%s@%.3f,%.3f:occupied"):format(
+                tostring(pick.id), pick.px, pick.py) end
+        else
+            seen.offerPlaced[point] = true
+            map:AcquirePin(TEMPLATE, "Blizzard", pick.px, pick.py, pick.icon,
+                2.3, nil, "O" .. pick.id, zone, pick.title)
+            if aoiLog then aoiLog[#aoiLog + 1] = ("O%s@%.3f,%.3f:%s"):format(
+                tostring(pick.id), pick.px, pick.py, pick.icon) end
+            n = n + 1
         end
     end
     return n
@@ -1274,8 +1302,8 @@ end
 -- Every Blizzard world map pin of a zone the client would otherwise not draw on the host map.
 local function DrawBlizzard(map, zone, host, seen)
     local n = DrawAreaPOIs(map, zone, host, seen)
-    n = n + DrawLogQuests(map, zone, host, seen)
     n = n + DrawQuestOffers(map, zone, host, seen)
+    n = n + DrawLogQuests(map, zone, host, seen)
     n = n + DrawVignettes(map, zone, host, seen)
     return n
 end

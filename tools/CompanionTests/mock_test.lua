@@ -159,6 +159,7 @@ C_QuestLine = {
             { questID = 7007, x = 0.4, y = 0.5, startMapID = 88, questName = "Yellow" },
             { questID = 7009, x = 0.3, y = 0.5, startMapID = 88, isCampaign = true },
             { questID = 7012, x = 0.6, y = 0.3, startMapID = 88, isDaily = true, questName = "Weekly" },
+            { questID = 7013, x = 0.5, y = 0.5, startMapID = 88, questName = "Same giver" },
             { questID = 7008, x = 0.3, y = 0.3, startMapID = 85, questName = "Elsewhere" },
         }
     end,
@@ -494,6 +495,7 @@ worldMap.pinTemplates = nil
 NearbyMapNotesDB.offerAtlas = nil
 assert(byCoord.O7012 and byCoord.O7012.texture.atlas == "UI-QuestPoiRecurring-QuestBang",
     "a weekly offer wears the client's blue \"!\": " .. tostring(byCoord.O7012 and byCoord.O7012.texture.atlas))
+assert(not byCoord.O7013, "two offers of one quest giver give one marker")
 for _, id in ipairs({ "O7004", "O7005", "O7006", "O7008", "O7009" }) do
     assert(not byCoord[id], "an offer the client would not draw is skipped: " .. id)
 end
