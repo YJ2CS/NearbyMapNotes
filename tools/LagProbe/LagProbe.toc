@@ -1,0 +1,9 @@
+## Interface: 120107, 16001
+## Title: LagProbe
+## Notes: 只读性能取证：逐帧耗时与卡顿尖峰、FPS、网络延迟、Lua 内存、插件通讯量、Lua 错误，可选 Blizzard 插件 CPU 分析器快照 → SavedVariables，用 analyze_lagprobe.py 出结论。/lagprobe
+## Author: YJ2CS
+## Version: 0.7
+## Category: Combat
+## SavedVariables: LagProbeDB
+
+LagProbe.lua
