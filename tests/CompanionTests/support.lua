@@ -1,4 +1,4 @@
--- Mock-host test for NearbyMapNotes/Core.lua:  luajit tools/CompanionTests/mock_test.lua
+-- Mock-host test for NearbyMapNotes/Core.lua:  luajit tests/CompanionTests/mock_test.lua
 -- Not loaded by the game.
 
 function fail(msg) error(msg, 2) end

@@ -1,7 +1,7 @@
--- Mock-host test for NearbyMapNotes/Core.lua:  luajit tools/CompanionTests/mock_test.lua
+-- Mock-host test for NearbyMapNotes/Core.lua:  luajit tests/CompanionTests/mock_test.lua
 -- Not loaded by the game. The host stubs live in support.lua; each case file is one group.
 
-local script = (arg and arg[0]) or "tools/CompanionTests/mock_test.lua"
+local script = (arg and arg[0]) or "tests/CompanionTests/mock_test.lua"
 local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
 
 local function run(name)

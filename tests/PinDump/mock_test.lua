@@ -1,4 +1,4 @@
--- Mock-host test for PinDump.lua:  luajit tools/PinDump/tests/mock_test.lua
+-- Mock-host test for PinDump.lua:  luajit tests/PinDump/mock_test.lua
 -- Not loaded by the game: PinDump.toc lists PinDump.lua only.
 
 local function scriptError(msg) error(msg, 2) end
@@ -284,7 +284,7 @@ local function ser(v, ind)
     return "{\n" .. table.concat(parts, ",\n") .. "\n" .. ind .. "}"
 end
 
-local out = assert(io.open("tools/PinDump/tests/sample-PinDumpDB.lua", "w"))
+local out = assert(io.open("tests/PinDump/sample-PinDumpDB.lua", "w"))
 out:write("PinDumpDB = " .. ser(PinDumpDB) .. "\n")
 out:close()
 

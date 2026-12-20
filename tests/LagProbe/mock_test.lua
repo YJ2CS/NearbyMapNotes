@@ -1,4 +1,4 @@
--- Mock-host test for LagProbe.lua:  luajit tools/LagProbe/tests/mock_test.lua
+-- Mock-host test for LagProbe.lua:  luajit tests/LagProbe/mock_test.lua
 -- Not loaded by the game: LagProbe.toc lists LagProbe.lua only.
 --
 -- The client is faked at the level the probe actually touches: a controllable debugprofilestop
@@ -406,7 +406,7 @@ local function ser(v, ind)
     return "{\n" .. table.concat(parts, ",\n") .. "\n" .. ind .. "}"
 end
 
-local out = assert(io.open("tools/LagProbe/tests/sample-LagProbeDB.lua", "w"))
+local out = assert(io.open("tests/LagProbe/sample-LagProbeDB.lua", "w"))
 out:write("LagProbeDB = " .. ser(LagProbeDB) .. "\n")
 out:close()
 
