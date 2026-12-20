@@ -46,10 +46,12 @@ The zone over the border stays blank, even the part of it you can see at the map
 HandyNotes pins, tooltips and clicks included — on Blizzard's world map, on OpenMap's stitched map
 (where the zones around the map underneath are already on the canvas), and near a zone border on the map.
 
-It needs nothing but HandyNotes. [Open Maps: Region Icons](https://www.curseforge.com/wow/addons/open-maps-region-icons)
-is optional: install it too and you also get its other icon sources (Questie, TomTom, gatherers,
-RareScanner, Blizzard's points of interest), its minimap coverage near borders and its continent mode;
-when it is running, NearbyMapNotes lets it drive the neighbouring-zone passes so nothing is drawn twice.
+It needs nothing but HandyNotes and is compatible with [Open Maps: Region Icons](https://www.curseforge.com/wow/addons/open-maps-region-icons):
+install it too and you also get its other icon sources (Questie, TomTom, gatherers, RareScanner,
+Blizzard's points of interest), its minimap coverage near borders and its continent mode. NearbyMapNotes
+keeps drawing the neighbouring-zone HandyNotes pins itself; with Region Icons installed it switches off
+Region Icons' own HandyNotes pass (and its MapNotes waypoint pass) so nothing is drawn twice, and honours
+Region Icons' switches for this addon.
 
 **Why it exists.** With HandyNotes: MapNotes on OpenMap's stitched map, its icons vanished while panning
 or zooming — its own provider clears every pin it owns before drawing the next zone. Reported upstream
@@ -62,8 +64,9 @@ in a template of their own, so a neighbouring zone's refresh cannot take them aw
   game's own tables; there is no text of its own to localise.
 - No settings of its own. `/nearbymapnotes` (or `/nmn`) prints the provider state and how many icons the
   last refresh drew.
-- It does not change any other addon. With Region Icons installed it switches off that addon's own
-  HandyNotes pass (one line in Region Icons' saved variables) and puts nothing else in its place.
+- It does not change any other addon. With Region Icons installed it switches off a few of that addon's
+  own passes in Region Icons' saved variables (`off.HandyNotes`, `off.HandyNotes_MapNotes`, and
+  `off.HomeBound` if loaded) and puts nothing else in its place.
 
 **Upgrading.** 0.1.0 and 0.2.0 installed as `RegionIcons_HandyNotes/`; delete that folder before enabling
 `NearbyMapNotes/`.

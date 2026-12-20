@@ -2,7 +2,7 @@
 ## Title: OpenMaps: NearbyMapNotes
 ## Notes: HandyNotes' icons (MapNotes and every other plugin) in the zones touching the one you look at. Works with or without Region Icons: it draws the neighbouring zones itself when Region Icons is not installed. /nearbymapnotes
 ## Author: Dinoblankie + Claude, YJ2CS
-## Version: 0.4.1
+## Version: 0.4.2
 ## Dependencies: HandyNotes
 ## OptionalDeps: HandyNotes_MapNotes, RegionIcons
 ## Category: Map & Minimap

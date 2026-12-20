@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-一个《魔兽世界》插件：把与当前区域相邻的各区域里的 HandyNotes 与 HandyNotes: MapNotes 图标显示到世界地图上。它可以独立运行；装有 **Open Maps: Region Icons** 时与其协同。在 OpenMap 的拼接世界地图（stitched map）上，它把当前区域四周的相邻区域画在同一张画布上。
+一个《魔兽世界》插件：把与当前区域相邻的各区域里的 HandyNotes 与 HandyNotes: MapNotes 图标显示到世界地图上。它兼容 **Open Maps: Region Icons**：可以独立运行，装有 Region Icons 时与其协同。在 OpenMap 的拼接世界地图（stitched map）上，它把当前区域四周的相邻区域画在同一张画布上。
 
 ## 背景与署名
 
@@ -10,19 +10,19 @@
 
 NearbyMapNotes 的设计思路来自 **mager1794** 在 CurseForge 发布的 **Open Maps: Region Icons**，原插件清单署名为 **Dinoblankie + Claude**。相邻区域的判定和图标坐标换算沿用了上游 `Zones.lua` 等代码的做法，部分实现可能直接复制或改写自 Region Icons。[Region Icons 上游项目](https://www.curseforge.com/wow/addons/open-maps-region-icons)
 
-**Region Icons 是可选的运行时集成。** NearbyMapNotes 可以自行查找相邻区域，并绘制其中的 HandyNotes 图标。启用 Region Icons 时，本插件将相邻区域的扫描和图标定位交给它，避免重复绘制。
+**兼容 Region Icons。** NearbyMapNotes 自行查找相邻区域并绘制其中的 HandyNotes 图标。启用 Region Icons 时与其协同：Region Icons 继续提供它的其它图标源、小地图和大陆模式，而它自己对 HandyNotes 的那一遍扫描会关掉，避免重复绘制。
 
 ## 我补充的内容
 
 - **用独立 provider 绘制相邻区域图标。** 插件向 HandyNotes 索取每个相邻区域的图标并自行绘制：相邻区域＝所在大陆上矩形与当前区域相接的那些区域，坐标按客户端的区域矩形换算（拼接图上走 OpenMap 的视图）。当前地图与大陆视图仍由 HandyNotes 自己绘制。
-- **不依赖 Region Icons。** 没装它时插件自己跑相邻区扫描；装了它时插件让位，由 Region Icons 为每个相邻区域调用本插件，两者不会重复绘制同一图标。
+- **兼容 Region Icons。** 无论是否安装 Region Icons，相邻区域的图标都由本插件自己绘制。装有 Region Icons 时，本插件会关掉 Region Icons 自己对 HandyNotes 的那一遍扫描（以及 MapNotes 路径点 provider 的那一遍），避免重复绘制，并遵守 Region Icons 中针对本插件的开关（“其他插件的世界地图图标” / `/regionicons source NearbyMapNotes`）。
 - **互不干扰的 pin 生命周期。** 独立的 pin 模板与隔离的刷新流程，使某个区域的 MapNotes 刷新不会清空当前地图的图标，也不会清掉已经画好的其他相邻区域 pin。
 - **暴雪自己的图标也一并桥接（只限客户端自己画的那两类）。** 客户端只为当前底图绘制它的兴趣点（传送门、银行、游学者的学徒、旅店、军需官）和小图钉（宝箱、稀有、世界事件），城市被降级到所属区域后就全丢了。插件把玩家所在地图的这两类图标画到显示的图上：图集名与坐标都直接取自客户端（`C_AreaPoiInfo` / `C_VignetteInfo`），并跳过画布上已有的，不重复。可接任务标记也一并桥接：重要任务的蓝色感叹号用 `importantavailablequesticon`（客户端自己的可接任务 provider 画的就是这个图集），普通任务用 `QuestNormal`（黄色感叹号），数据取自该区域的任务线。主线/传说/元任务/日常的标记不重画——游戏本来就在这些位置画了，再画一份只会叠在上面。已在任务日志里的、被隐藏的、账号已完成的都交给客户端自己处理；世界任务标记同样不重画。`/nmn blizzard` 可关闭。
 - **沿用 HandyNotes 的外观与交互。** 相邻区域的 pin 使用 HandyNotes 配置中的尺寸与透明度，限制缩放时的放大倍数，并把悬停与点击事件转交给原插件；创建 pin 时规避了一次受保护的鼠标穿透调用，避免战斗中报错。
 - **兼容 MapNotes 的路径点。** 默认跳过 Region Icons 对 MapNotes 当前地图路径点 provider 的相邻区扫描——那一次扫描在正式服 12.1.7 上会请求已不存在的 `BlizzardWaypointPinTemplate`。本插件不会覆盖用户已显式设置过的图标源开关，并在刷新时隔离单个 HandyNotes 插件的报错。
 - **两个清单都补上了正式服支持。** 上游的 `.toc` 只声明了 `## Interface: 16001`（魔兽世界：永存）。我把 Region Icons 与本插件的清单一并改成 `16001, 120100, 120105, 120107`，这样在正式服 12.x 上两者都不会被当成过期插件。我实际运行与开发用的客户端是 12.1.7（Interface `120107`）。
 
-## Region Icons 是可选的
+## Region Icons 兼容性
 
 本插件不需要 Region Icons：相邻区域的 HandyNotes 与 MapNotes 图标由它自己绘制。装上 Region Icons 之后，会额外得到：
 
@@ -31,7 +31,7 @@ NearbyMapNotes 的设计思路来自 **mager1794** 在 CurseForge 发布的 **Op
 - **大陆模式**——在大陆地图上显示所有区域的图标（默认关闭）；
 - **它的开关**——`/regionicons` 与 `/regionicons sources`：按表面、按图标源各自开关，本插件也会出现在图标源列表里，任何一项都能单独关掉而不必禁用本插件。
 
-装有 Region Icons 时，本插件把相邻区扫描交给它（它像对待其它 provider 一样，为每个相接的区域运行一遍并移动取到的 pin），同时关掉 Region Icons 自己对 HandyNotes 的那一遍，避免同一图标画两次。没装时，本插件用相同的判定规则与换算自行完成。执行 `/nearbymapnotes` 可以看出当前是哪一种在画。
+装有 Region Icons 时，本插件仍然自己绘制相邻区域。它会关掉 Region Icons 自己对 HandyNotes 的那一遍扫描（以及 MapNotes 当前地图路径点 provider 的那一遍），避免同一图标画两次，并遵守 Region Icons 中针对本插件的开关：“其他插件的世界地图图标”或 `/regionicons source NearbyMapNotes` 会关闭本插件的图标。Region Icons 继续提供它的其它图标源、小地图与大陆模式。执行 `/nearbymapnotes` 会报告 provider 状态和上次刷新画了多少图标。
 
 ## 下载
 
@@ -50,9 +50,9 @@ CurseForge 项目页：<https://www.curseforge.com/wow/addons/openmap-nearbymapn
 
 ## 安装
 
-1. 安装 [HandyNotes](https://www.curseforge.com/wow/addons/handynotes)；如需 MapNotes 的地图图标，再装 [HandyNotes: MapNotes](https://www.curseforge.com/wow/addons/mapnotes)。[Open Maps: Region Icons](https://www.curseforge.com/wow/addons/open-maps-region-icons) 是可选的——想要它的其它图标源（Questie、TomTom、稀有怪、暴雪的兴趣点）再装。
+1. 安装 [HandyNotes](https://www.curseforge.com/wow/addons/handynotes)；如需 MapNotes 的地图图标，再装 [HandyNotes: MapNotes](https://www.curseforge.com/wow/addons/mapnotes)。[Open Maps: Region Icons](https://www.curseforge.com/wow/addons/open-maps-region-icons) 是兼容的——想要它的其它图标源（Questie、TomTom、稀有怪、暴雪的兴趣点）再装。
 2. 把 `NearbyMapNotes` 文件夹放进客户端的 `Interface/AddOns` 目录并启用。使用拼接地图请安装 [OpenMap](https://github.com/openmap-world/openmap)。
-3. 打开任意区域地图，执行 `/nearbymapnotes`：它会报告 provider 状态，以及相邻区扫描是在本插件里跑还是经 Region Icons 跑。
+3. 打开任意区域地图，执行 `/nearbymapnotes`：它会报告 provider 状态和上次刷新画了多少图标。
 
 ## 许可
 

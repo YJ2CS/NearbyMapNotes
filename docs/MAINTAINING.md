@@ -4,13 +4,14 @@
 
 | Path | What it is | Published? |
 | --- | --- | --- |
-| `NearbyMapNotes/` | the addon itself (`Core.lua`, `Pin.xml`, `.toc`); runs without Region Icons, defers to it when present | **yes** — the only directory that ships |
+| `NearbyMapNotes/` | the addon itself (`Core.lua`, `Pin.xml`, `.toc`); compatible with Region Icons (draws the neighbour pins itself; honours its switches and turns its own HandyNotes pass off) | **yes** — the only directory that ships |
 | `README.md`, `README.zh-CN.md`, `LICENSE` | the public face; both READMEs must stay in sync | **yes** |
 | `RegionIcons/` | upstream *Open Maps: Region Icons* v0.1.5 (author: Dinoblankie + Claude, CurseForge 1759351), kept as a **read-only reference**: the neighbour rule and placement in `Zones.lua` are what the addon's own copy of them reproduces | **never** in the repository; bundled in release zips (see LICENSE) |
 | `tools/PinDump/` | read-only diagnostic probe and its offline analyser (the issue evidence) | yes (repository only, not in a zip) |
 | `tools/MapProbe/` | the earlier probe for the OpenMap map-ID report | yes (repository only, not in a zip) |
-| `tools/CompanionTests/` | mock-host test for the addon: both modes, placement, neighbourhood | yes (repository only, not in a zip) |
+| `tools/CompanionTests/` | mock-host test for the addon: `support.lua` (client stubs and shared state) plus `cases/` per group, run by `mock_test.lua` | yes (repository only, not in a zip) |
 | `docs/reports/`, `docs/releases/` | write-ups, evidence and release notes | yes |
+| `docs/handynotes-internals.md` | HandyNotes internal interfaces this addon relies on, and what would replace them | yes (repository only, not in a zip) |
 
 ## Two rules about the upstream copy
 

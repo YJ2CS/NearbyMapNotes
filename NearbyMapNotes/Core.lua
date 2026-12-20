@@ -2,13 +2,7 @@ local addonName, ns = ...
 
 -- NearbyMapNotes: HandyNotes' icons (every plugin: MapNotes, the expansion notes, travel guides ...)
 -- of the zones touching the one you look at. It needs nothing but HandyNotes: the neighbour rule and
--- the placement are its own (below). Region Icons, when installed, can run it instead.
---
--- Region Icons (RegionIcons) draws every world map provider's icons for the neighbouring zones: it
--- runs the provider's RefreshAllData once per touching zone on a stand-in map whose GetMapID()
--- answers that zone, and moves the pins it acquired onto the shown map (Canvas.lua there). So this
--- addon is one more provider and nothing else: for the map its refresh was asked for, each of
--- HandyNotes' plugins is refreshed and its pins come back in a pin template of our own.
+-- the placement are its own (below). Region Icons is compatible, not required.
 --
 -- Why HandyNotes' own provider can't just be handed to Region Icons: that provider clears the pins
 -- of the plugin it refreshes (RefreshPlugin removes every pin named HandyNotesWorldMapPinTemplate
@@ -17,18 +11,17 @@ local addonName, ns = ...
 -- with by far the most pins, is where that shows. Here RemovePin is a no-op during a pass and the
 -- pins are ours, so nothing the passes draw undoes an earlier pass or the shown map.
 --
--- Region Icons' own pass on HandyNotes' provider is left off (RegionIconsDB.off.HandyNotes, one
--- line, see TakeOver): the two would both draw the neighbours, and that pass is the one that takes
--- the shown map's pins away. Turn it back on with /regionicons source HandyNotes if this addon
--- goes. Every other Region Icons switch still applies: "other addons' world map icons" turns this
--- addon on and off, /regionicons sources lists it, /regionicons source NearbyMapNotes leaves
+-- Region Icons is compatible: its other icon sources, minimap and continent mode keep working.
+-- Region Icons still lists this addon as one of its providers and may call RefreshAllData once per
+-- touching zone on a stand-in map; those passes are ignored here (mapID ~= shown), and the zones
+-- are always drawn on the shown map by this addon itself, with or without Region Icons. Region
+-- Icons' own pass on HandyNotes' provider is left off (RegionIconsDB.off.HandyNotes, see TakeOver):
+-- the two would both draw the neighbours, and that pass is the one that takes the shown map's pins
+-- away. Turn it back on with /regionicons source HandyNotes if this addon goes. Its pass on
+-- HandyNotes_MapNotes' waypoint provider is left off too (MarkNotPerZone), and HomeBound's if
+-- loaded (SELF_DRAWN). Region Icons' switches still apply: "other addons' world map icons" turns
+-- this addon on and off, /regionicons sources lists it, /regionicons source NearbyMapNotes leaves
 -- it out. /nearbymapnotes (or /nmn) is the status line.
---
--- Region Icons is optional. With it running, it runs this provider once per neighbouring zone (the
--- way it runs every provider) and moves the pins acquired; without it, the addon does both itself:
--- the same "which zones touch the shown one" rule (its Zones.lua: the continent's zones whose
--- rectangle touches the shown zone's) and the same placement (through the client's rectangles, or
--- OpenMap's view on the stitched map). Nothing else here needs Region Icons.
 --
 -- A map put up in place of one of your own is covered as well: OpenMap picks the map underneath from
 -- the view's centre, so standing in a city it can put the city's zone up (#728, Silvermoon 2393
@@ -260,11 +253,11 @@ local function Stitched()
     return result
 end
 
--- Region Icons, when it is running: it runs this provider once per neighbouring zone and moves the
--- pins acquired, so the addon leaves both to it. Without it, both are done here. The test is Region
--- Icons' own gate for an addon's provider (its Canvas.lua Wanted()): switched on, the stitched or
--- world-map switch for the map at hand, other addons' icons on, this addon not turned off in it.
--- Region Icons loaded but off leaves the passes to this addon.
+-- Whether this addon's nearby-zone icons are enabled under Region Icons: its own gate for an
+-- addon's provider (its Canvas.lua Wanted()) -- switched on, the stitched or world-map switch for
+-- the map at hand, other addons' icons on, this addon not turned off in it. The passes Region
+-- Icons asks of this provider for other zones are ignored in RefreshAllData; drawing is done on
+-- the shown map either way.
 local function RegionIconsActive()
     local db = _G.RegionIconsDB
     if type(db) ~= "table" then return AddonLoaded("RegionIcons") end
