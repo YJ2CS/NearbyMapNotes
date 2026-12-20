@@ -9,8 +9,8 @@
 | `RegionIcons/` | upstream *Open Maps: Region Icons* v0.1.5 (author: Dinoblankie + Claude, CurseForge 1759351), kept as a **read-only reference**: the neighbour rule and placement in `Zones.lua` are what the addon's own copy of them reproduces | **never** in the repository; bundled in release zips (see LICENSE) |
 | `tools/PinDump/` | read-only diagnostic probe and its offline analyser (the issue evidence) | yes (repository only, not in a zip) |
 | `tools/MapProbe/` | the earlier probe for the OpenMap map-ID report | yes (repository only, not in a zip) |
-| `tools/LagProbe/` | performance probe (frame times, stutter spikes, latency, heap, addon profiler, Lua errors) and its offline analyser + mock test | yes (repository only, not in a zip) |
-| `tools/CompanionTests/` | mock-host test for the addon: `support.lua` (client stubs and shared state) plus `cases/` per group, run by `mock_test.lua` | yes (repository only, not in a zip) |
+| `tools/LagProbe/` | performance probe (frame times, stutter spikes, latency, heap, addon profiler, Lua errors) and its offline analyser | yes (repository only, not in a zip) |
+| `tests/` | mock-host test suites: `tests/CompanionTests/` (the addon; `support.lua` + `cases/`), `tests/PinDump/`, `tests/LagProbe/` | yes (repository only, not in a zip) |
 | `docs/reports/`, `docs/releases/` | write-ups, evidence and release notes | yes |
 | `docs/handynotes-internals.md` | HandyNotes internal interfaces this addon relies on, and what would replace them | yes (repository only, not in a zip) |
 
@@ -23,15 +23,15 @@
 
 ```bash
 luajit -e 'assert(loadfile("NearbyMapNotes/Core.lua"))'
-luajit tools/CompanionTests/mock_test.lua        # the addon: both modes, placement, neighbours
-luajit tools/PinDump/tests/mock_test.lua          # probe mock suite
-luajit tools/LagProbe/tests/mock_test.lua        # performance probe, writes tests/sample-LagProbeDB.lua
-uv run python tools/LagProbe/analyze_lagprobe.py tools/LagProbe/tests/sample-LagProbeDB.lua   # analyser against that sample
+luajit tests/CompanionTests/mock_test.lua        # the addon: both modes, placement, neighbours
+luajit tests/PinDump/mock_test.lua               # probe mock suite
+luajit tests/LagProbe/mock_test.lua              # performance probe, writes tests/LagProbe/sample-LagProbeDB.lua
+uv run python tools/LagProbe/analyze_lagprobe.py tests/LagProbe/sample-LagProbeDB.lua   # analyser against that sample
 ```
 
 Behaviour changes must update `README.md` **and** `README.zh-CN.md` in the same commit: the feature list is the only place users see what the addon adds.
 
-`.gitattributes` pins LF for our own files (the addon, the READMEs, `docs/`, `tools/`) and deliberately leaves `RegionIcons/` out, so checking the tree out never rewrites the upstream reference copy.
+`.gitattributes` pins LF for our own files (the addon, the READMEs, `docs/`, `tools/`, `tests/`) and deliberately leaves `RegionIcons/` out, so checking the tree out never rewrites the upstream reference copy.
 
 Attribution discipline: the upstream report of the same MapNotes symptom (openmap-world/openmap#578) was written by **Axejess**, not by this repository's author. Keep the wording "found independently, then saw that report" — do not claim the report was ours, and do not drop the credit.
 

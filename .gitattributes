@@ -6,6 +6,7 @@ README.zh-CN.md text eol=lf
 LICENSE text eol=lf
 docs/** text eol=lf
 tools/** text eol=lf
+tests/** text eol=lf
 
 # RegionIcons/** is the upstream reference copy: not listed on purpose, so its bytes
 # are never rewritten by a checkout here.
